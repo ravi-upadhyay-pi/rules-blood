@@ -1,0 +1,27 @@
+namespace counter_ui
+
+@derive(Copy, Eq)
+enum Msg { Add }
+
+@derive(Copy)
+struct State { count: u64 = 0 }
+
+fn draw(s: State, mut v: ui.View<Msg>) {
+    v.col("root", ui.Box { gap: 8.0 }) { mut v =>
+        v.label("Clicked ${s.count} times")
+        v.button("add", "Add one", .Add)
+    }
+}
+
+fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg { .Add => s.count += 1 }
+    move cmds
+}
+
+/// Lays out one frame at `width` by `height` points and returns its quad count.
+@export("counter_quads")
+pub fn counter_quads(width: f32, height: f32) -> u32 {
+    let state = State {}
+    let surface = ui.web.Surface.open<Msg>(width, height, true)
+    surface.step_with(mut state, 0, 0, 0, 0, 0, draw, on).quads
+}

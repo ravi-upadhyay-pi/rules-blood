@@ -1,0 +1,6 @@
+namespace hello_wasm
+
+@export("hello_answer")
+pub fn hello_answer(x: i32) -> i32 {
+    smoke.add_two(x, 40)
+}
