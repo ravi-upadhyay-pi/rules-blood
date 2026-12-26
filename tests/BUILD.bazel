@@ -1,0 +1,144 @@
+# Copyright 2026 The rules-blood Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+load("//blood:defs.bzl", "blood_binary", "blood_library", "blood_test", "blood_wasm", "blood_wasm_dev_server")
+load(":py_test_rule.bzl", "py_script_test")
+load(":starlark_core_test.bzl", "starlark_core_test")
+
+blood_library(
+    name = "smoke",
+    package_name = "smoke",
+    srcs = ["smoke.blood"],
+)
+
+blood_binary(
+    name = "hello_bin",
+    srcs = ["hello_bin.blood"],
+    deps = [":smoke"],
+)
+
+blood_test(
+    name = "smoke_test",
+    size = "small",
+    package_name = "smoke_test",
+    srcs = ["smoke.blood"],
+)
+
+blood_wasm(
+    name = "hello_wasm",
+    srcs = ["hello_wasm.blood"],
+    ffi_symbols = ["hello_answer"],
+    package_name = "hello_wasm",
+    deps = [":smoke"],
+)
+
+# Compiles `pkg/ui` and its browser adapter to WebAssembly.
+blood_wasm(
+    name = "counter_ui",
+    srcs = ["counter_ui.blood"],
+    ffi_symbols = ["counter_quads"],
+    deps = [
+        "@blood_pkgs//:ui",
+        "@blood_pkgs//:ui_web",
+    ],
+)
+
+blood_test(
+    name = "graphics_test",
+    size = "small",
+    srcs = ["graphics_tests.blood"],
+    deps = [
+        "@blood_pkgs//:color",
+        "@blood_pkgs//:materials",
+        "@blood_pkgs//:math",
+        "@blood_pkgs//:motion",
+        "@blood_pkgs//:noise",
+        "@blood_pkgs//:timeline",
+    ],
+)
+
+# The remaining packages only need to compile for WebAssembly.
+blood_wasm(
+    name = "media_wasm",
+    srcs = ["media_wasm.blood"],
+    ffi_symbols = ["media_probe"],
+    deps = [
+        "@blood_pkgs//:audio",
+        "@blood_pkgs//:audio_sfx",
+        "@blood_pkgs//:image",
+        "@blood_pkgs//:shader",
+        "@blood_pkgs//:svg",
+    ],
+)
+
+blood_wasm_dev_server(
+    name = "dev_fixture",
+    assets = ["@blood_pkgs//:ui/web/js/host.js"],
+    files = {
+        ":index.html": "index.html",
+        "@blood_pkgs//:ui/linux/shaders.wgsl.inc": "vendor/ui.wgsl",
+    },
+    wasm = ":hello_wasm",
+    wasm_name = "hello.wasm",
+)
+
+starlark_core_test(
+    name = "starlark_core_test",
+    size = "small",
+)
+
+py_script_test(
+    name = "starlark_purity_test",
+    size = "small",
+    data = [
+        "//:buck2/defs.bzl",
+        "//:buck2/toolchain.bzl",
+        "//blood:defs.bzl",
+        "//blood:extensions.bzl",
+        "//blood:pkgs.bzl",
+        "//blood:toolchain.bzl",
+        "//starlark:dev_server.bzl",
+        "//starlark:package.bzl",
+        "//starlark:pkgs.bzl",
+        "//starlark:targets.bzl",
+        "//starlark:toolchain.bzl",
+    ],
+    main = "starlark_purity_test.py",
+)
+
+py_script_test(
+    name = "dev_server_test",
+    size = "small",
+    data = [
+        ":dev_fixture",
+        ":hello_wasm",
+        ":index.html",
+        "//tools:wasm_dev_server.py",
+    ],
+    main = "dev_server_test.py",
+)
+
+py_script_test(
+    name = "binary_test",
+    size = "small",
+    data = [":hello_bin"],
+    main = "binary_test.py",
+)
+
+py_script_test(
+    name = "runner_test",
+    size = "small",
+    data = ["//tools:runner.sh"],
+    main = "runner_test.py",
+)
