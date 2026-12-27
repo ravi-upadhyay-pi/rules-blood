@@ -86,6 +86,9 @@ def _collect_packages(ctx, self_pkg):
     )
     return dedupe_packages(list(tset.traverse())), tset
 
+def _toolchain(ctx):
+    return ctx.attrs._blood_toolchain[BloodToolchainInfo]
+
 def _runner_command(ctx, packages, mode, out = "", grants = [], extra_args = None):
     """Stages `packages` and returns the command that runs `blood <mode>` on them."""
     ws_file = ctx.actions.write(
@@ -97,7 +100,7 @@ def _runner_command(ctx, packages, mode, out = "", grants = [], extra_args = Non
         [cmd_args(file, "\t", path, delimiter = "") for path, file in stage_files(ws_file, packages).items()],
         with_inputs = True,
     )
-    toolchain = ctx.attrs._blood_toolchain[BloodToolchainInfo]
+    toolchain = _toolchain(ctx)
     return cmd_args(
         "/bin/sh",
         ctx.attrs._runner,
@@ -132,6 +135,7 @@ def _blood_library_impl(ctx):
         ctx.actions.run(
             _runner_command(ctx, packages, "check", out = stamp.as_output()),
             category = "blood_check",
+            env = _toolchain(ctx).env,
         )
         checks.append(stamp)
 
@@ -182,6 +186,7 @@ def _blood_binary_impl(ctx):
             extra_args = compiler_args,
         ),
         category = "blood_build",
+        env = _toolchain(ctx).env,
     )
 
     providers = [DefaultInfo(default_outputs = [out])]
@@ -226,7 +231,12 @@ def _blood_test_impl(ctx):
     return [
         DefaultInfo(),
         # Staged paths are relative to the project root.
-        ExternalRunnerTestInfo(type = "blood", command = [cmd], run_from_project_root = True),
+        ExternalRunnerTestInfo(
+            type = "blood",
+            command = [cmd],
+            env = _toolchain(ctx).env,
+            run_from_project_root = True,
+        ),
     ]
 
 blood_test = rule(
