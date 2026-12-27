@@ -35,8 +35,8 @@ load(
     "dedupe_packages",
     "relative_path",
     "render_package_blood",
-    "render_stage_spec",
     "render_workspace_blood",
+    "stage_files",
 )
 load(
     "//starlark:targets.bzl",
@@ -85,33 +85,28 @@ def _package_dir(label):
     return "/".join(parts)
 
 def _make_self_package(ctx, pkg_name, entry):
-    dep_specs = [
-        {
-            "pkg_name": d[BloodInfo].pkg_name,
-            "caps": d[BloodInfo].caps,
-            "allow_ffi": d[BloodInfo].allow_ffi,
-        }
-        for d in ctx.attr.deps
-    ]
     manifest = ctx.actions.declare_file("_{}/package.blood".format(ctx.label.name))
     ctx.actions.write(
         output = manifest,
         content = render_package_blood(
             pkg_name = pkg_name,
             entry = entry,
-            dep_specs = dep_specs,
+            deps = [dep[BloodInfo] for dep in ctx.attr.deps],
             caps = ctx.attr.caps,
             allow_ffi = ctx.attr.allow_ffi,
             ffi_symbols = ctx.attr.ffi_symbols,
             ld_flags = ctx.attr.ld_flags,
         ),
     )
+    root = _package_dir(ctx.label)
     return struct(
         label = str(ctx.label),
         pkg_name = pkg_name,
-        pkg_root = _package_dir(ctx.label),
         manifest = manifest,
-        srcs = ctx.files.srcs,
+        srcs = tuple([
+            (src, relative_path(src.short_path, root) or src.basename)
+            for src in ctx.files.srcs
+        ]),
     )
 
 def _collect_packages(self_pkg, deps):
@@ -119,12 +114,7 @@ def _collect_packages(self_pkg, deps):
         direct = [self_pkg],
         transitive = [d[BloodInfo].transitive_packages for d in deps],
     )
-    records = [
-        {"label": pkg.label, "pkg_name": pkg.pkg_name, "pkg": pkg}
-        for pkg in transitive.to_list()
-    ]
-    ordered = [entry["pkg"] for entry in dedupe_packages(records)]
-    return ordered, transitive
+    return dedupe_packages(transitive.to_list()), transitive
 
 def _write_stage_files(ctx, packages, grants, use_short_path = False):
     ws_file = ctx.actions.declare_file("_{}/workspace.blood".format(ctx.label.name))
@@ -132,32 +122,16 @@ def _write_stage_files(ctx, packages, grants, use_short_path = False):
         output = ws_file,
         content = render_workspace_blood([p.pkg_name for p in packages], grants),
     )
-
-    def _p(f):
-        return f.short_path if use_short_path else f.path
-
-    all_inputs = [ws_file]
-    staged = []
-    for pkg in packages:
-        all_inputs.append(pkg.manifest)
-        src_pairs = []
-        for src in pkg.srcs:
-            all_inputs.append(src)
-            rel = relative_path(src.short_path, pkg.pkg_root) or src.basename
-            src_pairs.append((_p(src), rel))
-        staged.append({
-            "pkg_name": pkg.pkg_name,
-            "manifest_path": _p(pkg.manifest),
-            "srcs": src_pairs,
-        })
-
+    staged = stage_files(ws_file, packages)
     spec_file = ctx.actions.declare_file("_{}/stage.tsv".format(ctx.label.name))
     ctx.actions.write(
         output = spec_file,
-        content = render_stage_spec(_p(ws_file), staged),
+        content = "".join([
+            "{}\t{}\n".format(file.short_path if use_short_path else file.path, path)
+            for path, file in staged.items()
+        ]),
     )
-    all_inputs.append(spec_file)
-    return spec_file, all_inputs
+    return spec_file, staged.values() + [spec_file]
 
 def _common_attrs():
     return {
@@ -254,13 +228,10 @@ def _blood_binary_impl(ctx):
     if is_lib or is_wasm:
         providers = [DefaultInfo(files = depset([out]), runfiles = ctx.runfiles(files = [out]))]
         if is_wasm:
-            all_srcs = []
-            for pkg in packages:
-                all_srcs.extend(pkg.srcs)
             providers.append(BloodWasmInfo(
                 wasm = out,
                 label = ctx.label,
-                srcs = depset(all_srcs),
+                srcs = depset([src for pkg in packages for src, _ in pkg.srcs]),
             ))
         return providers
     return [DefaultInfo(files = depset([out]), executable = out)]
