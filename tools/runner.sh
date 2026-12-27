@@ -58,10 +58,16 @@ mkdir -p "$WS"
 
 # Blood rejects symlinks for both manifests and .blood sources; copy inputs as
 # regular files into the temporary workspace directory.
-while IFS='	' read -r src rel; do
+while IFS='	' read -r src rel || [ -n "$src" ]; do
   [ -n "$src" ] || continue
   dst="$WS/$rel"
   mkdir -p "$(dirname "$dst")"
+  # A directory adds its contents to the package root.
+  if [ -d "$src" ]; then
+    cp -RL "$src/." "$(dirname "$dst")"
+    chmod -R u+w "$(dirname "$dst")"
+    continue
+  fi
   cp -L "$src" "$dst"
   chmod u+w "$dst"
 done < "$SPEC_ABS"

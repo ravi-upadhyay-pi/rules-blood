@@ -14,7 +14,7 @@ To avoid duplicating compiler logic across build systems, the repository is desi
 |---|---|
 | `starlark/` | Pure-Starlark core shared by Bazel and Buck2 (zero build-system globals): compiler flags, target triples, manifest/workspace rendering, staging specs, toolchain metadata, and first-party package catalog. |
 | `blood/` | Thin Bazel (Bzlmod) adapter: `blood_library`, `blood_binary`, `blood_test`, `blood_wasm`, `blood_wasm_dev_server`, toolchain rules, and `@blood_pkgs`. |
-| `buck2/` | Thin Buck2 adapter reusing `//starlark`: `blood_library`, `blood_binary`, `blood_test`, `blood_wasm`, and `blood_toolchain`. |
+| `buck2/` | Thin Buck2 adapter reusing `//starlark`: `blood_library`, `blood_binary`, `blood_test`, `blood_wasm`, `blood_toolchain`, and `blood_packages_download`. |
 | `tools/` | Build-system-agnostic runtime helpers: workspace staging runner (`runner.sh`) and WASM live-reload dev server (`wasm_dev_server.py`). |
 
 ## Bazel (Bzlmod) Setup
@@ -260,6 +260,17 @@ blood_test(
     deps = [":greeter"],
 )
 ```
+
+Blood's first-party packages work in Buck2 too. Each one becomes a target, such as `//third_party/blood:math`, and the archive is downloaded on first use:
+
+```starlark
+# third_party/blood/BUCK
+load("@rules_blood//buck2:pkgs.bzl", "blood_packages_download")
+
+blood_packages_download(name = "blood_packages")
+```
+
+The project needs the Buck2 prelude, an execution platform, and cells named `rules_blood` and `toolchains`; `buck2 init` writes the first two. WebAssembly targets also need `wasm-ld`, which is found on the `PATH` or in a Rust toolchain installed with `rustup`.
 
 ## Development
 
