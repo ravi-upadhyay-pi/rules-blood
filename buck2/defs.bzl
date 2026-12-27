@@ -26,6 +26,7 @@ load(
     "TARGET_WASM32",
     "VALID_EMITS",
     "build_compiler_args",
+    "cpu_env",
     "default_output_name",
     "effective_allow_ffi",
     "is_native_executable",
@@ -186,7 +187,7 @@ def _blood_binary_impl(ctx):
             extra_args = compiler_args,
         ),
         category = "blood_build",
-        env = _toolchain(ctx).env,
+        env = _toolchain(ctx).env | cpu_env(ctx.attrs.cpu),
     )
 
     providers = [DefaultInfo(default_outputs = [out])]
@@ -203,6 +204,7 @@ def _blood_binary_impl(ctx):
 blood_binary = rule(
     impl = _blood_binary_impl,
     attrs = dict(_common_attrs(), **{
+        "cpu": attrs.string(default = ""),
         "emit": attrs.enum(VALID_EMITS, default = ""),
         "entry": attrs.string(default = ""),
         "grants": attrs.list(attrs.string(), default = []),
