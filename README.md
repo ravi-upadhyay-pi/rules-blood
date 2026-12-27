@@ -107,7 +107,7 @@ Load the Bazel rules from `@rules_blood//blood:defs.bzl`:
 | `allow_ffi` | Permits FFI without enumerating individual symbols. |
 | `ld_flags` | Extra linker flags passed under `ffi.common.Link`. |
 
-`blood_binary`, `blood_test`, and `blood_wasm` also accept `grants` (a list of `Grant { ... }` entries for `workspace.blood`). `blood_binary` and `blood_wasm` additionally accept `entry`, `out` (custom output filename), and `release` (`True` for optimized builds).
+`blood_binary`, `blood_test`, and `blood_wasm` also accept `grants` (a list of `Grant { ... }` entries for `workspace.blood`). `blood_binary` and `blood_wasm` additionally accept `entry`, `out` (custom output filename), `release` (`True` for optimized builds), and `cpu` (which processor features to use; see [Older Browsers and Processors](#older-browsers-and-processors)).
 
 ## WebAssembly
 
@@ -136,6 +136,20 @@ pub fn app_step(dt: f32, mut out: [f32]) -> i32 {
 ```
 
 In JavaScript, a Blood slice such as `mut out: [f32]` is passed as two arguments—pointer and length—allocated through the module's `blood_alloc(bytes, 16)` export.
+
+### Older Browsers and Processors
+
+Blood's WebAssembly uses SIMD instructions by default, which Safari supports from version 16.4. To support older browsers, turn them off:
+
+```starlark
+blood_wasm(
+    name = "app",
+    srcs = ["app.blood"],
+    cpu = "-mno-simd128",
+)
+```
+
+For a `blood_binary` that has to run on older processors, use `cpu = "generic"`. The value is passed to the compiler as `BLOOD_CPU`.
 
 ## Dev Server (`blood_wasm_dev_server`)
 

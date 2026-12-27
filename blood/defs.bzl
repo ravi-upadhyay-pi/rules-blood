@@ -43,6 +43,7 @@ load(
     "TARGET_WASM32",
     "VALID_EMITS",
     "build_compiler_args",
+    "cpu_env",
     "default_output_name",
     "effective_allow_ffi",
     "is_native_executable",
@@ -216,6 +217,7 @@ def _blood_binary_impl(ctx):
         progress_message = "Building Blood target %{label}",
         executable = ctx.executable._runner,
         arguments = runner_args(tc.blood.path, tc.sysroot.path, spec_file.path, "build", out.path, extra_args = compiler_args),
+        env = cpu_env(ctx.attr.cpu),
         inputs = depset(direct = stage_inputs, transitive = [tc.files]),
         outputs = [out],
         use_default_shell_env = True,
@@ -233,6 +235,7 @@ def _blood_binary_impl(ctx):
     return providers
 
 _BINARY_ATTRS = dict(_common_attrs(), **{
+    "cpu": attr.string(default = ""),
     "emit": attr.string(default = "", values = VALID_EMITS),
     "entry": attr.string(default = ""),
     "grants": attr.string_list(default = []),

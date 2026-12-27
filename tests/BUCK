@@ -17,7 +17,7 @@ blood_binary(
 
 run_test(
     name = "binary_test",
-    binary = ":hello_bin",
+    command = ["$(exe :hello_bin)"],
 )
 
 blood_test(
@@ -60,16 +60,42 @@ blood_test(
     ],
 )
 
+MEDIA_DEPS = [
+    "//tests/pkgs:audio",
+    "//tests/pkgs:audio_sfx",
+    "//tests/pkgs:image",
+    "//tests/pkgs:shader",
+    "//tests/pkgs:svg",
+]
+
 blood_wasm(
     name = "media_wasm",
     srcs = ["media_wasm.blood"],
     ffi_symbols = ["media_probe"],
-    deps = [
-        "//tests/pkgs:audio",
-        "//tests/pkgs:audio_sfx",
-        "//tests/pkgs:image",
-        "//tests/pkgs:shader",
-        "//tests/pkgs:svg",
-    ],
+    deps = MEDIA_DEPS,
 )
 
+# The same module for browsers without SIMD.
+blood_wasm(
+    name = "media_wasm_no_simd",
+    cpu = "-mno-simd128",
+    package_name = "media_wasm",
+    srcs = ["media_wasm.blood"],
+    ffi_symbols = ["media_probe"],
+    deps = MEDIA_DEPS,
+)
+
+export_file(
+    name = "wasm_simd_test_script",
+    src = "wasm_simd_test.py",
+)
+
+run_test(
+    name = "wasm_simd_test",
+    command = [
+        "python3",
+        "$(location :wasm_simd_test_script)",
+        "$(location :media_wasm)",
+        "$(location :media_wasm_no_simd)",
+    ],
+)

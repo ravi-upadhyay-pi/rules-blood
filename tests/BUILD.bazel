@@ -71,17 +71,43 @@ blood_test(
 )
 
 # The remaining packages only need to compile for WebAssembly.
+MEDIA_DEPS = [
+    "@blood_pkgs//:audio",
+    "@blood_pkgs//:audio_sfx",
+    "@blood_pkgs//:image",
+    "@blood_pkgs//:shader",
+    "@blood_pkgs//:svg",
+]
+
 blood_wasm(
     name = "media_wasm",
     srcs = ["media_wasm.blood"],
     ffi_symbols = ["media_probe"],
-    deps = [
-        "@blood_pkgs//:audio",
-        "@blood_pkgs//:audio_sfx",
-        "@blood_pkgs//:image",
-        "@blood_pkgs//:shader",
-        "@blood_pkgs//:svg",
+    deps = MEDIA_DEPS,
+)
+
+# The same module for browsers without SIMD.
+blood_wasm(
+    name = "media_wasm_no_simd",
+    cpu = "-mno-simd128",
+    package_name = "media_wasm",
+    srcs = ["media_wasm.blood"],
+    ffi_symbols = ["media_probe"],
+    deps = MEDIA_DEPS,
+)
+
+py_script_test(
+    name = "wasm_simd_test",
+    size = "small",
+    args = [
+        "$(rootpath :media_wasm)",
+        "$(rootpath :media_wasm_no_simd)",
     ],
+    data = [
+        ":media_wasm",
+        ":media_wasm_no_simd",
+    ],
+    main = "wasm_simd_test.py",
 )
 
 blood_wasm_dev_server(
