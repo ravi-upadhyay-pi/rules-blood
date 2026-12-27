@@ -73,6 +73,10 @@ def build_compiler_args(pkg_name, entry = "", target = "", emit = "", release = 
         args.append("--release")
     return args
 
+def cpu_env(cpu):
+    """Returns the environment that makes `blood build` compile for `cpu` (empty for its default)."""
+    return {"BLOOD_CPU": cpu} if cpu else {}
+
 def runner_args(blood_path, sysroot_path, spec_path, mode, out_path = "", extra_args = None):
     """Constructs the argument vector passed to `tools/runner.sh`."""
     args = [blood_path, sysroot_path, spec_path, mode, out_path]

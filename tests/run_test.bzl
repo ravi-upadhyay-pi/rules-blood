@@ -1,10 +1,9 @@
-"""Buck2 test that passes when a binary exits with status 0."""
+"""Buck2 test that passes when a command exits with status 0."""
 
 def _run_test_impl(ctx):
-    command = ctx.attrs.binary[RunInfo]
-    return [DefaultInfo(), ExternalRunnerTestInfo(type = "custom", command = [command])]
+    return [DefaultInfo(), ExternalRunnerTestInfo(type = "custom", command = [cmd_args(ctx.attrs.command)])]
 
 run_test = rule(
     impl = _run_test_impl,
-    attrs = {"binary": attrs.dep(providers = [RunInfo])},
+    attrs = {"command": attrs.list(attrs.arg())},
 )
