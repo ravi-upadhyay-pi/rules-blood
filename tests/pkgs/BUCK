@@ -1,0 +1,3 @@
+load("//buck2:pkgs.bzl", "blood_packages_download")
+
+blood_packages_download(name = "blood_packages")

@@ -21,25 +21,8 @@ import ast
 import unittest
 from pathlib import Path
 
-STARLARK_CORE_FILES = [
-    Path("starlark/dev_server.bzl"),
-    Path("starlark/package.bzl"),
-    Path("starlark/pkgs.bzl"),
-    Path("starlark/targets.bzl"),
-    Path("starlark/toolchain.bzl"),
-]
-
-BAZEL_ADAPTER_FILES = [
-    Path("blood/defs.bzl"),
-    Path("blood/extensions.bzl"),
-    Path("blood/pkgs.bzl"),
-    Path("blood/toolchain.bzl"),
-]
-
-BUCK2_ADAPTER_FILES = [
-    Path("buck2/defs.bzl"),
-    Path("buck2/toolchain.bzl"),
-]
+STARLARK_CORE_FILES = sorted(Path("starlark").glob("*.bzl"))
+ADAPTER_FILES = sorted([*Path("blood").glob("*.bzl"), *Path("buck2").glob("*.bzl")])
 
 # Globals specific to Bazel or Buck2 that must never appear in `starlark/`.
 FORBIDDEN_CORE_GLOBALS = frozenset({
@@ -81,6 +64,9 @@ def load_sources(tree: ast.AST) -> list[str]:
 
 
 class StarlarkArchitectureTest(unittest.TestCase):
+    def test_finds_all_directories(self) -> None:
+        self.assertEqual({path.parent.name for path in STARLARK_CORE_FILES + ADAPTER_FILES}, {"starlark", "blood", "buck2"})
+
     def test_starlark_core_has_zero_build_system_globals(self) -> None:
         for path in STARLARK_CORE_FILES:
             tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
@@ -98,7 +84,7 @@ class StarlarkArchitectureTest(unittest.TestCase):
                 )
 
     def test_bazel_and_buck2_adapters_parse_and_reuse_starlark_core(self) -> None:
-        for path in BAZEL_ADAPTER_FILES + BUCK2_ADAPTER_FILES:
+        for path in ADAPTER_FILES:
             tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
             loads = load_sources(tree)
             self.assertTrue(

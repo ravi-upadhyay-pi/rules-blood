@@ -17,6 +17,10 @@
 exports_files([
     "LICENSE",
     "README.md",
-    "buck2/defs.bzl",
-    "buck2/toolchain.bzl",
 ])
+
+filegroup(
+    name = "buck2_rules",
+    srcs = glob(["buck2/*.bzl"]),
+    visibility = ["//tests:__pkg__"],
+)
