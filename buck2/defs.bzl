@@ -24,14 +24,14 @@ load(
 load(
     "//starlark:targets.bzl",
     "TARGET_WASM32",
+    "VALID_EMITS",
     "build_compiler_args",
     "default_output_name",
     "effective_allow_ffi",
-    "is_library_emit",
+    "is_native_executable",
     "is_wasm_target",
     "manifest_entry",
     "runner_args",
-    "validate_emit",
     "wasm_ld_flags",
 )
 load(":toolchain.bzl", "BloodToolchainInfo")
@@ -126,17 +126,18 @@ def _blood_library_impl(ctx):
     self_pkg = _make_self_package(ctx, pkg_name, entry = "")
     packages, tset = _collect_packages(ctx, self_pkg)
 
-    sub_targets = {}
+    checks = []
     if ctx.attrs.check:
         stamp = ctx.actions.declare_output("_{}/check.ok".format(ctx.label.name))
         ctx.actions.run(
             _runner_command(ctx, packages, "check", out = stamp.as_output()),
             category = "blood_check",
         )
-        sub_targets["check"] = [DefaultInfo(default_outputs = [stamp])]
+        checks.append(stamp)
 
     return [
-        DefaultInfo(default_outputs = list(ctx.attrs.srcs), sub_targets = sub_targets),
+        # Building the library checks it; depending on it does not.
+        DefaultInfo(default_outputs = ctx.attrs.srcs, other_outputs = checks),
         BloodInfo(
             pkg_name = pkg_name,
             caps = ctx.attrs.caps,
@@ -153,14 +154,11 @@ blood_library = rule(
 )
 
 def _blood_binary_impl(ctx):
-    emit = validate_emit(ctx.attrs.emit)
     pkg_name = ctx.attrs.package_name or ctx.label.name
-    is_lib = is_library_emit(emit)
-    is_wasm = is_wasm_target(ctx.attrs.target)
     self_pkg = _make_self_package(
         ctx,
         pkg_name,
-        entry = manifest_entry(pkg_name, entry = ctx.attrs.entry, emit = emit),
+        entry = manifest_entry(pkg_name, entry = ctx.attrs.entry, emit = ctx.attrs.emit),
     )
     packages, _ = _collect_packages(ctx, self_pkg)
 
@@ -171,7 +169,7 @@ def _blood_binary_impl(ctx):
         pkg_name,
         entry = ctx.attrs.entry,
         target = ctx.attrs.target,
-        emit = emit,
+        emit = ctx.attrs.emit,
         release = ctx.attrs.release,
     )
     ctx.actions.run(
@@ -187,20 +185,20 @@ def _blood_binary_impl(ctx):
     )
 
     providers = [DefaultInfo(default_outputs = [out])]
-    if is_wasm:
+    if is_wasm_target(ctx.attrs.target):
         providers.append(BloodWasmInfo(
             wasm = out,
             label = str(ctx.label),
             srcs = [src for pkg in packages for src, _ in pkg.srcs],
         ))
-    elif not is_lib:
+    if is_native_executable(ctx.attrs.target, ctx.attrs.emit):
         providers.append(RunInfo(args = cmd_args(out)))
     return providers
 
 blood_binary = rule(
     impl = _blood_binary_impl,
     attrs = dict(_common_attrs(), **{
-        "emit": attrs.string(default = ""),
+        "emit": attrs.enum(VALID_EMITS, default = ""),
         "entry": attrs.string(default = ""),
         "grants": attrs.list(attrs.string(), default = []),
         "out": attrs.string(default = ""),
@@ -227,8 +225,8 @@ def _blood_test_impl(ctx):
     cmd = _runner_command(ctx, packages, "test", grants = ctx.attrs.grants)
     return [
         DefaultInfo(),
-        RunInfo(args = cmd),
-        ExternalRunnerTestInfo(type = "blood", command = [cmd]),
+        # Staged paths are relative to the project root.
+        ExternalRunnerTestInfo(type = "blood", command = [cmd], run_from_project_root = True),
     ]
 
 blood_test = rule(
