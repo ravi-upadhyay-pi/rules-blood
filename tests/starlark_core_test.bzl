@@ -27,8 +27,8 @@ load(
     "dedupe_packages",
     "relative_path",
     "render_package_blood",
-    "render_stage_spec",
     "render_workspace_blood",
+    "stage_files",
 )
 load(
     "//starlark:pkgs.bzl",
@@ -119,7 +119,7 @@ def _test_package():
     manifest = render_package_blood(
         pkg_name = "app",
         entry = "app.main",
-        dep_specs = [{"pkg_name": "greeter", "caps": ["Stdio"], "allow_ffi": True}],
+        deps = [struct(pkg_name = "greeter", caps = ["Stdio"], allow_ffi = True)],
         caps = [".Fs"],
         allow_ffi = True,
         ffi_symbols = ["hello_answer"],
@@ -153,22 +153,21 @@ Workspace {
     _assert_eq(ws, expected_ws, "render_workspace_blood")
 
     deduped = dedupe_packages([
-        {"label": "//a:one", "pkg_name": "one"},
-        {"label": "//a:two", "pkg_name": "two"},
-        {"label": "//a:one", "pkg_name": "one"},
+        struct(label = "//a:one", pkg_name = "one"),
+        struct(label = "//a:two", pkg_name = "two"),
+        struct(label = "//a:one", pkg_name = "one"),
     ])
-    _assert_eq([p["pkg_name"] for p in deduped], ["one", "two"], "dedupe_packages")
+    _assert_eq([p.pkg_name for p in deduped], ["one", "two"], "dedupe_packages")
     _assert_eq(relative_path("tests/sub/a.blood", "tests"), "sub/a.blood", "relative_path_inside")
     _assert_eq(relative_path("other/a.blood", "tests"), None, "relative_path_outside")
     _assert_eq(relative_path("../ext/a.blood", ""), None, "relative_path_external_root")
 
-    spec = render_stage_spec("ws.blood", [
-        {"pkg_name": "app", "manifest_path": "app.pkg", "srcs": [("src/main.blood", "main.blood")]},
-    ])
     _assert_eq(
-        spec,
-        "ws.blood\tworkspace.blood\napp.pkg\tapp/package.blood\nsrc/main.blood\tapp/main.blood\n",
-        "render_stage_spec",
+        stage_files("ws", [
+            struct(pkg_name = "app", manifest = "manifest", srcs = [("main", "src/main.blood")]),
+        ]),
+        {"workspace.blood": "ws", "app/package.blood": "manifest", "app/src/main.blood": "main"},
+        "stage_files",
     )
 
 def _test_pkgs():

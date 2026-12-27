@@ -19,6 +19,7 @@ load(
     "dedupe_packages",
     "render_package_blood",
     "render_workspace_blood",
+    "stage_files",
 )
 load(
     "//starlark:targets.bzl",
@@ -29,6 +30,7 @@ load(
     "is_library_emit",
     "is_wasm_target",
     "manifest_entry",
+    "runner_args",
     "validate_emit",
     "wasm_ld_flags",
 )
@@ -56,32 +58,25 @@ BloodWasmInfo = provider(
 )
 
 def _make_self_package(ctx, pkg_name, entry):
-    dep_specs = [
-        {
-            "pkg_name": d[BloodInfo].pkg_name,
-            "caps": d[BloodInfo].caps,
-            "allow_ffi": d[BloodInfo].allow_ffi,
-        }
-        for d in ctx.attrs.deps
-    ]
     manifest = ctx.actions.write(
         "_{}/package.blood".format(ctx.label.name),
         render_package_blood(
             pkg_name = pkg_name,
             entry = entry,
-            dep_specs = dep_specs,
+            deps = [dep[BloodInfo] for dep in ctx.attrs.deps],
             caps = ctx.attrs.caps,
             allow_ffi = ctx.attrs.allow_ffi,
             ffi_symbols = ctx.attrs.ffi_symbols,
             ld_flags = ctx.attrs.ld_flags,
         ),
     )
-    return {
-        "label": str(ctx.label),
-        "pkg_name": pkg_name,
-        "manifest": manifest,
-        "srcs": list(ctx.attrs.srcs),
-    }
+    return struct(
+        label = str(ctx.label),
+        pkg_name = pkg_name,
+        manifest = manifest,
+        # Buck2 `Artifact.short_path` is already relative to the owning package.
+        srcs = [(src, src.short_path) for src in ctx.attrs.srcs],
+    )
 
 def _collect_packages(ctx, self_pkg):
     tset = ctx.actions.tset(
@@ -89,26 +84,25 @@ def _collect_packages(ctx, self_pkg):
         value = self_pkg,
         children = [d[BloodInfo].transitive_packages for d in ctx.attrs.deps],
     )
-    ordered = dedupe_packages(list(tset.traverse()))
-    return ordered, tset
+    return dedupe_packages(list(tset.traverse())), tset
 
-def _write_stage_files(ctx, packages, grants):
+def _runner_command(ctx, packages, mode, out = "", grants = [], extra_args = None):
+    """Stages `packages` and returns the command that runs `blood <mode>` on them."""
     ws_file = ctx.actions.write(
         "_{}/workspace.blood".format(ctx.label.name),
-        render_workspace_blood([p["pkg_name"] for p in packages], grants),
+        render_workspace_blood([p.pkg_name for p in packages], grants),
     )
-    # Buck2 `Artifact.short_path` is already relative to the owning package.
-    spec_lines = cmd_args(cmd_args(ws_file, format = "{}\tworkspace.blood"))
-    for pkg in packages:
-        name = pkg["pkg_name"]
-        spec_lines.add(cmd_args(pkg["manifest"], format = "{}\t" + name + "/package.blood"))
-        for src in pkg["srcs"]:
-            rel = src.short_path or src.basename
-            spec_lines.add(cmd_args(src, format = "{}\t" + name + "/" + rel))
-    return ctx.actions.write(
+    spec_file = ctx.actions.write(
         "_{}/stage.tsv".format(ctx.label.name),
-        spec_lines,
+        [cmd_args(file, "\t", path, delimiter = "") for path, file in stage_files(ws_file, packages).items()],
         with_inputs = True,
+    )
+    toolchain = ctx.attrs._blood_toolchain[BloodToolchainInfo]
+    return cmd_args(
+        "/bin/sh",
+        ctx.attrs._runner,
+        runner_args(toolchain.blood, toolchain.sysroot, spec_file, mode, out, extra_args = extra_args),
+        hidden = toolchain.std_store,
     )
 
 def _common_attrs():
@@ -134,20 +128,11 @@ def _blood_library_impl(ctx):
 
     sub_targets = {}
     if ctx.attrs.check:
-        tc = ctx.attrs._blood_toolchain[BloodToolchainInfo]
-        spec_file = _write_stage_files(ctx, packages, grants = [])
         stamp = ctx.actions.declare_output("_{}/check.ok".format(ctx.label.name))
-        cmd = cmd_args(
-            "/bin/sh",
-            ctx.attrs._runner,
-            tc.blood,
-            tc.sysroot,
-            spec_file,
-            "check",
-            stamp.as_output(),
-            hidden = tc.std_store,
+        ctx.actions.run(
+            _runner_command(ctx, packages, "check", out = stamp.as_output()),
+            category = "blood_check",
         )
-        ctx.actions.run(cmd, category = "blood_check", identifier = ctx.label.name)
         sub_targets["check"] = [DefaultInfo(default_outputs = [stamp])]
 
     return [
@@ -179,9 +164,6 @@ def _blood_binary_impl(ctx):
     )
     packages, _ = _collect_packages(ctx, self_pkg)
 
-    tc = ctx.attrs._blood_toolchain[BloodToolchainInfo]
-    spec_file = _write_stage_files(ctx, packages, grants = ctx.attrs.grants)
-
     out_name = default_output_name(ctx.label.name, target = ctx.attrs.target, out = ctx.attrs.out)
     out = ctx.actions.declare_output(out_name)
 
@@ -192,29 +174,24 @@ def _blood_binary_impl(ctx):
         emit = emit,
         release = ctx.attrs.release,
     )
-    cmd = cmd_args(
-        "/bin/sh",
-        ctx.attrs._runner,
-        tc.blood,
-        tc.sysroot,
-        spec_file,
-        "build",
-        out.as_output(),
-        "--",
-        compiler_args,
-        hidden = tc.std_store,
+    ctx.actions.run(
+        _runner_command(
+            ctx,
+            packages,
+            "build",
+            out = out.as_output(),
+            grants = ctx.attrs.grants,
+            extra_args = compiler_args,
+        ),
+        category = "blood_build",
     )
-    ctx.actions.run(cmd, category = "blood_build", identifier = ctx.label.name)
 
     providers = [DefaultInfo(default_outputs = [out])]
     if is_wasm:
-        all_srcs = []
-        for pkg in packages:
-            all_srcs.extend(pkg["srcs"])
         providers.append(BloodWasmInfo(
             wasm = out,
             label = str(ctx.label),
-            srcs = all_srcs,
+            srcs = [src for pkg in packages for src, _ in pkg.srcs],
         ))
     elif not is_lib:
         providers.append(RunInfo(args = cmd_args(out)))
@@ -247,19 +224,7 @@ def _blood_test_impl(ctx):
     self_pkg = _make_self_package(ctx, pkg_name, entry = "")
     packages, _ = _collect_packages(ctx, self_pkg)
 
-    tc = ctx.attrs._blood_toolchain[BloodToolchainInfo]
-    spec_file = _write_stage_files(ctx, packages, grants = ctx.attrs.grants)
-
-    cmd = cmd_args(
-        "/bin/sh",
-        ctx.attrs._runner,
-        tc.blood,
-        tc.sysroot,
-        spec_file,
-        "test",
-        "",
-        hidden = tc.std_store,
-    )
+    cmd = _runner_command(ctx, packages, "test", grants = ctx.attrs.grants)
     return [
         DefaultInfo(),
         RunInfo(args = cmd),
