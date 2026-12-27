@@ -13,7 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Tests how `tools/runner.sh` finds `wasm-ld`, using a stub `blood` that prints the linker it was given."""
+"""Tests how `tools/runner.sh` stages sources and finds `wasm-ld`, using a stub `blood`."""
 
 from __future__ import annotations
 
@@ -74,6 +74,17 @@ class RunnerWasmLdTest(unittest.TestCase):
 
     def rustup_bin(self) -> Path:
         return self.home / ".rustup/toolchains/stable-host/lib/rustlib/host/bin"
+
+    def test_stages_directories_and_unterminated_last_line(self) -> None:
+        sources = self.tmp / "sources"
+        (sources / "nested").mkdir(parents=True)
+        (sources / "nested/vec.blood").write_text("vec", encoding="utf-8")
+        last = self.tmp / "last.blood"
+        last.write_text("last", encoding="utf-8")
+        self.spec.write_text(f"{sources}\tmath/sources\n{last}\tapp/last.blood", encoding="utf-8")
+        write_executable(self.blood, "cat math/nested/vec.blood app/last.blood")
+        result = self.run_build(target="x86_64-unknown-linux-gnu")
+        self.assertEqual(result.stdout, "veclast", result.stderr)
 
     def test_explicit_linker_wins_over_path(self) -> None:
         write_executable(self.bin / "wasm-ld")

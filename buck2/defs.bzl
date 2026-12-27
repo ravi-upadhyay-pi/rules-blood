@@ -135,7 +135,7 @@ def _blood_library_impl(ctx):
     sub_targets = {}
     if ctx.attrs.check:
         tc = ctx.attrs._blood_toolchain[BloodToolchainInfo]
-        spec_file, stage_inputs = _write_stage_files(ctx, packages, grants = [])
+        spec_file = _write_stage_files(ctx, packages, grants = [])
         stamp = ctx.actions.declare_output("_{}/check.ok".format(ctx.label.name))
         cmd = cmd_args(
             "/bin/sh",
@@ -145,7 +145,7 @@ def _blood_library_impl(ctx):
             spec_file,
             "check",
             stamp.as_output(),
-            hidden = [stage_inputs, tc.std_store],
+            hidden = tc.std_store,
         )
         ctx.actions.run(cmd, category = "blood_check", identifier = ctx.label.name)
         sub_targets["check"] = [DefaultInfo(default_outputs = [stamp])]
@@ -180,7 +180,7 @@ def _blood_binary_impl(ctx):
     packages, _ = _collect_packages(ctx, self_pkg)
 
     tc = ctx.attrs._blood_toolchain[BloodToolchainInfo]
-    spec_file, stage_inputs = _write_stage_files(ctx, packages, grants = ctx.attrs.grants)
+    spec_file = _write_stage_files(ctx, packages, grants = ctx.attrs.grants)
 
     out_name = default_output_name(ctx.label.name, target = ctx.attrs.target, out = ctx.attrs.out)
     out = ctx.actions.declare_output(out_name)
@@ -202,7 +202,7 @@ def _blood_binary_impl(ctx):
         out.as_output(),
         "--",
         compiler_args,
-        hidden = [stage_inputs, tc.std_store],
+        hidden = tc.std_store,
     )
     ctx.actions.run(cmd, category = "blood_build", identifier = ctx.label.name)
 
@@ -248,7 +248,7 @@ def _blood_test_impl(ctx):
     packages, _ = _collect_packages(ctx, self_pkg)
 
     tc = ctx.attrs._blood_toolchain[BloodToolchainInfo]
-    spec_file, stage_inputs = _write_stage_files(ctx, packages, grants = ctx.attrs.grants)
+    spec_file = _write_stage_files(ctx, packages, grants = ctx.attrs.grants)
 
     cmd = cmd_args(
         "/bin/sh",
@@ -258,7 +258,7 @@ def _blood_test_impl(ctx):
         spec_file,
         "test",
         "",
-        hidden = [stage_inputs, tc.std_store],
+        hidden = tc.std_store,
     )
     return [
         DefaultInfo(),
