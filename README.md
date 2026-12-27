@@ -12,10 +12,10 @@ To avoid duplicating compiler logic across build systems, the repository is desi
 
 | Directory | Role |
 |---|---|
-| `starlark/` | Pure-Starlark core shared by Bazel and Buck2 (zero build-system globals): compiler flags, target triples, manifest/workspace rendering, staging specs, toolchain metadata, and first-party package catalog. |
-| `blood/` | Thin Bazel (Bzlmod) adapter: `blood_library`, `blood_binary`, `blood_test`, `blood_wasm`, `blood_wasm_dev_server`, toolchain rules, and `@blood_pkgs`. |
-| `buck2/` | Thin Buck2 adapter reusing `//starlark`: `blood_library`, `blood_binary`, `blood_test`, `blood_wasm`, `blood_toolchain`, and `blood_packages_download`. |
-| `tools/` | Build-system-agnostic runtime helpers: workspace staging runner (`runner.sh`) and WASM live-reload dev server (`wasm_dev_server.py`). |
+| `starlark/` | Logic shared by both build systems: compiler flags, generated manifests, source layout, releases, and the package catalog |
+| `blood/` | Bazel rules, toolchain, and `@blood_pkgs` |
+| `buck2/` | Buck2 rules, toolchain, and packages |
+| `tools/` | The script that runs the compiler (`runner.sh`) and the live-reload server (`wasm_dev_server.py`) |
 
 ## Bazel (Bzlmod) Setup
 
@@ -35,22 +35,26 @@ use_repo(blood, "blood_pkgs", "blood_toolchains")
 register_toolchains("@blood_toolchains//:all")
 ```
 
-### Host Prerequisites
+## What You Need Installed
 
 | To build | Install |
 |---|---|
 | Anything | Clang 16 or newer |
-| WebAssembly | `wasm-ld`, from LLVM's LLD (`apt install lld`, `dnf install lld`, or `brew install lld`) |
-| With the dev server | Python 3.9 or newer |
+| WebAssembly | `wasm-ld`, from LLVM's LLD (`apt install lld`, `dnf install lld`, or `brew install lld`) or a [rustup](https://rustup.rs) toolchain |
+| With the Bazel dev server | Python 3.9 or newer |
 
-For WebAssembly builds, `tools/runner.sh` locates `wasm-ld` in this order:
+The Blood compiler itself is downloaded at a pinned version. A copy in `~/.blood` is not used.
 
-1. `BLOOD_WASM_LD`, if passed via `--action_env=BLOOD_WASM_LD=/path/to/wasm-ld`
-2. `PATH`
-3. Rust toolchains under `~/.rustup`, `/usr/lib/llvm*`, and Homebrew
-4. A plain `lld` or `rust-lld` invoked through a `wasm-ld` symlink
+`wasm-ld` is looked for on the `PATH`, then in `~/.rustup`, `/usr/lib/llvm*`, and Homebrew. To choose the tools yourself:
 
-On macOS, Apple's Clang cannot target WebAssembly. Install Homebrew's `llvm` and pass `--action_env=BLOOD_CC=/opt/homebrew/opt/llvm/bin/clang`.
+| | `wasm-ld` | Clang |
+|---|---|---|
+| Bazel | `--action_env=BLOOD_WASM_LD=/path/to/wasm-ld` | `--action_env=BLOOD_CC=/path/to/clang` |
+| Buck2 | `wasm_ld = /path/to/wasm-ld` | `cc = /path/to/clang` |
+
+The Buck2 settings go under `[blood]` in the project's `.buckconfig`, or in `.buckconfig.local` if they are only for your machine.
+
+On macOS, Apple's Clang cannot target WebAssembly. Install Homebrew's `llvm` and choose `/opt/homebrew/opt/llvm/bin/clang`.
 
 ## Quick Start
 
@@ -79,11 +83,11 @@ Each target defines one Blood package named after the target unless `package_nam
 
 ## Rules
 
-Load all Bazel rules from `@rules_blood//blood:defs.bzl`:
+Load the Bazel rules from `@rules_blood//blood:defs.bzl`:
 
 | Rule | Description |
 |---|---|
-| `blood_library` | Transparent library that collects transitive Blood sources and manifests. Runs `blood check` as a Bazel validation action unless `check = False`. |
+| `blood_library` | A package that other targets can depend on. Building it runs `blood check` unless `check = False`. |
 | `blood_binary` | Compiles a runnable native executable, or another artifact when `target` or `emit` is set. |
 | `blood_test` | Runs `blood test` on `srcs` and its transitive `deps`. |
 | `blood_wasm` | Compiles a `wasm32-unknown-unknown` `cdylib` `.wasm` module that exports linear memory (`--export-memory`). |
@@ -224,58 +228,51 @@ deps = [
 
 `@blood_pkgs` also exports the browser host ES modules (`ui/web/js/*.js`) and WGSL shader (`ui/linux/shaders.wgsl.inc`) for use in `blood_wasm_dev_server`.
 
-## Buck2 Usage
+## Buck2
 
-The Buck2 adapter in `//buck2` shares the exact same pure-Starlark core (`//starlark`) and runner (`//tools:runner.sh`):
+`blood_library`, `blood_binary`, `blood_test`, and `blood_wasm` take the same attributes in Buck2. Load them from `@rules_blood//buck2:defs.bzl`.
 
-```starlark
-# toolchains/BUCK
-load("@rules_blood//buck2:toolchain.bzl", "blood_toolchain_download")
+1. Run `buck2 init` if the project does not use Buck2 yet. It sets up the prelude and an execution platform.
+2. Add the rules to `.buckconfig`. The names `rules_blood` and `toolchains` are required:
 
-blood_toolchain_download(
-    name = "blood",
-    platform = "linux-x86_64",
-    version = "0.0.22",
-)
-```
+   ```ini
+   [cells]
+   rules_blood = rules_blood
+   toolchains = toolchains
 
-```starlark
-# app/BUCK
-load("@rules_blood//buck2:defs.bzl", "blood_binary", "blood_library", "blood_test", "blood_wasm")
+   [external_cells]
+   rules_blood = git
 
-blood_library(
-    name = "greeter",
-    srcs = ["greeter.blood"],
-)
+   [external_cell_rules_blood]
+   git_origin = https://github.com/ravi-upadhyay-pi/rules-blood.git
+   commit_hash = <commit>
+   ```
 
-blood_binary(
-    name = "hello",
-    srcs = ["hello.blood"],
-    deps = [":greeter"],
-)
+3. Declare the compiler, which defaults to the release for your machine:
 
-blood_test(
-    name = "greeter_test",
-    srcs = ["greeter_tests.blood"],
-    deps = [":greeter"],
-)
-```
+   ```starlark
+   # toolchains/BUCK
+   load("@rules_blood//buck2:toolchain.bzl", "blood_toolchain_download")
 
-Blood's first-party packages work in Buck2 too. Each one becomes a target, such as `//third_party/blood:math`, and the archive is downloaded on first use:
+   blood_toolchain_download(name = "blood")
+   ```
 
-```starlark
-# third_party/blood/BUCK
-load("@rules_blood//buck2:pkgs.bzl", "blood_packages_download")
+4. To use Blood's first-party packages, declare them in a directory of your choice. Each becomes a target, such as `//third_party/blood:math`:
 
-blood_packages_download(name = "blood_packages")
-```
+   ```starlark
+   # third_party/blood/BUCK
+   load("@rules_blood//buck2:pkgs.bzl", "blood_packages_download")
 
-The project needs the Buck2 prelude, an execution platform, and cells named `rules_blood` and `toolchains`; `buck2 init` writes the first two. WebAssembly targets also need `wasm-ld`, which is found on the `PATH` or in a Rust toolchain installed with `rustup`.
+   blood_packages_download(name = "blood_packages")
+   ```
+
+A `blood_wasm` target has one output, the `.wasm` file, so it can be used wherever a rule takes a source file. There is no Buck2 version of `blood_wasm_dev_server`.
 
 ## Development
 
-Run the full Bazel test suite (pure-Starlark core tests, purity checks, native/WASM builds, `blood_test` targets, `runner.sh` linker resolution tests, and live-reload dev server tests):
+Run the tests in both build systems:
 
 ```sh
 bazel test //...
+buck2 build //... && buck2 test //...
 ```
