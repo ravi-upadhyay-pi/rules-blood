@@ -245,3 +245,24 @@ blood_test = rule(
         "grants": attrs.list(attrs.string(), default = []),
     }),
 )
+
+def _blood_lint_impl(ctx):
+    pkg_name = ctx.attrs.package_name or ctx.label.name
+    self_pkg = _make_self_package(ctx, pkg_name, entry = "")
+    packages, _ = _collect_packages(ctx, self_pkg)
+
+    cmd = _runner_command(ctx, packages, "lint")
+    return [
+        DefaultInfo(),
+        ExternalRunnerTestInfo(
+            type = "blood",
+            command = [cmd],
+            env = _toolchain(ctx).env,
+            run_from_project_root = True,
+        ),
+    ]
+
+blood_lint = rule(
+    impl = _blood_lint_impl,
+    attrs = _common_attrs(),
+)
