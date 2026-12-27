@@ -1,3 +1,4 @@
 bazel-*
 buck-out/
 .blood
+MODULE.bazel.lock
