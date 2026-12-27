@@ -1,4 +1,4 @@
-load("//buck2:defs.bzl", "blood_binary", "blood_library", "blood_test", "blood_wasm")
+load("//buck2:defs.bzl", "blood_binary", "blood_library", "blood_lint", "blood_test", "blood_wasm")
 load(":run_test.bzl", "run_test")
 load(":starlark_core_test.bzl", "check_starlark_core")
 
@@ -22,6 +22,11 @@ run_test(
 
 blood_test(
     name = "smoke_test",
+    srcs = ["smoke.blood"],
+)
+
+blood_lint(
+    name = "smoke_lint",
     srcs = ["smoke.blood"],
 )
 

@@ -20,7 +20,7 @@
 #   runner.sh <blood_bin> <sysroot_k2> <stage_spec> <mode> <out_or_stamp> [-- <extra_args...>]
 #
 # <stage_spec> lines have the form: <src_path>\t<dst_rel_path>
-# <mode> is one of: check | build | test
+# <mode> is one of: check | build | test | lint
 set -eu
 
 BLOOD_BIN=$1
@@ -168,6 +168,9 @@ case "$MODE" in
     ;;
   test)
     (cd "$WS" && "$BLOOD_ABS" test "$@")
+    ;;
+  lint)
+    (cd "$WS" && "$BLOOD_ABS" lint "$@")
     ;;
   *)
     printf 'rules_blood: unknown mode %s\n' "$MODE" >&2
