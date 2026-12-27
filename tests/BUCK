@@ -1,0 +1,70 @@
+load("//buck2:defs.bzl", "blood_binary", "blood_library", "blood_test", "blood_wasm")
+load(":run_test.bzl", "run_test")
+load(":starlark_core_test.bzl", "check_starlark_core")
+
+check_starlark_core()
+
+blood_library(
+    name = "smoke",
+    srcs = ["smoke.blood"],
+)
+
+blood_binary(
+    name = "hello_bin",
+    srcs = ["hello_bin.blood"],
+    deps = [":smoke"],
+)
+
+run_test(
+    name = "binary_test",
+    binary = ":hello_bin",
+)
+
+blood_test(
+    name = "smoke_test",
+    srcs = ["smoke.blood"],
+)
+
+blood_wasm(
+    name = "hello_wasm",
+    srcs = ["hello_wasm.blood"],
+    ffi_symbols = ["hello_answer"],
+    deps = [":smoke"],
+)
+
+blood_wasm(
+    name = "counter_ui",
+    srcs = ["counter_ui.blood"],
+    ffi_symbols = ["counter_quads"],
+    deps = [
+        "//tests/pkgs:ui",
+        "//tests/pkgs:ui_web",
+    ],
+)
+
+blood_test(
+    name = "graphics_test",
+    srcs = ["graphics_tests.blood"],
+    deps = [
+        "//tests/pkgs:color",
+        "//tests/pkgs:materials",
+        "//tests/pkgs:math",
+        "//tests/pkgs:motion",
+        "//tests/pkgs:noise",
+        "//tests/pkgs:timeline",
+    ],
+)
+
+blood_wasm(
+    name = "media_wasm",
+    srcs = ["media_wasm.blood"],
+    ffi_symbols = ["media_probe"],
+    deps = [
+        "//tests/pkgs:audio",
+        "//tests/pkgs:audio_sfx",
+        "//tests/pkgs:image",
+        "//tests/pkgs:shader",
+        "//tests/pkgs:svg",
+    ],
+)
+

@@ -16,7 +16,6 @@
 
 load(
     "//starlark:pkgs.bzl",
-    "BLOOD_PKGS_SHA256",
     "FIRST_PARTY_PACKAGES",
     "UI_LINUX_SHADER",
     "UI_WEB_JS_GLOB",
