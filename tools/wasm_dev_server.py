@@ -316,14 +316,16 @@ class AssetStore:
     def __init__(self, config: dict[str, Any], workspace: Path | None, runfiles_root: Path) -> None:
         self._workspace = workspace
         self._runfiles_root = runfiles_root
-        self._wasm_served = config["wasm_served_path"].lstrip("/")
-        self._wasm_bin_rel = config["wasm_bin_relpath"]
-        self._wasm_runfile = config["wasm_runfile_path"]
-        self._static_files: dict[str, dict[str, Any]] = {
-            k.lstrip("/"): v for k, v in config.get("static_files", {}).items()
+        self._wasm_served: str = config["wasm_served_path"]
+        self._files: dict[str, dict[str, Any]] = config["static_files"] | {
+            self._wasm_served: {
+                "workspace_path": None,
+                "bin_relpath": config["wasm_bin_relpath"],
+                "runfile_path": config["wasm_runfile_path"],
+            }
         }
-        self._inject_reload = bool(config.get("inject_reload", True))
-        self._live_reload_path = config.get("live_reload_path", "/__blood_reload")
+        self._inject_reload: bool = config["inject_reload"]
+        self._live_reload_path: str = config["live_reload_path"]
         # Bazel deletes the output of a failed action, so keep serving the last good module.
         self._last_wasm = b""
         self._read_wasm()
@@ -356,29 +358,16 @@ class AssetStore:
         return data, ctype
 
     def _locate(self, rel: str) -> Path | None:
-        if rel == self._wasm_served:
-            if self._workspace is not None:
-                built = self._workspace / "bazel-bin" / self._wasm_bin_rel
-                if built.is_file():
-                    return built
-            rf = self._runfiles_root / self._wasm_runfile
-            return rf if rf.is_file() else None
-        entry = self._static_files.get(rel)
+        entry = self._files.get(rel)
         if entry is None:
             return None
+        candidates = [self._runfiles_root / entry["runfile_path"]]
         if self._workspace is not None:
-            ws_rel = entry.get("workspace_path")
-            if ws_rel:
-                candidate = self._workspace / ws_rel
-                if candidate.is_file():
-                    return candidate
-            bin_rel = entry.get("bin_relpath")
-            if bin_rel:
-                candidate = self._workspace / "bazel-bin" / bin_rel
-                if candidate.is_file():
-                    return candidate
-        rf = self._runfiles_root / entry["runfile_path"]
-        return rf if rf.is_file() else None
+            if entry["bin_relpath"]:
+                candidates.insert(0, self._workspace / "bazel-bin" / entry["bin_relpath"])
+            if entry["workspace_path"]:
+                candidates.insert(0, self._workspace / entry["workspace_path"])
+        return next((path for path in candidates if path.is_file()), None)
 
     @staticmethod
     def _content_type(rel: str) -> str:
@@ -404,10 +393,10 @@ class WorkspaceWatcher(threading.Thread):
         super().__init__(daemon=True)
         self._workspace = workspace
         self._wasm_target: str = config["wasm_target"]
-        self._watch_files: list[str] = list(config.get("watch_files", []))
-        self._watch_dirs: list[str] = list(config.get("watch_dirs", []))
-        self._watch_exts = frozenset(config.get("watch_extensions", []))
-        self._bazel_flags: list[str] = list(config.get("bazel_flags", []))
+        self._watch_files: list[str] = config["watch_files"]
+        self._watch_dirs: list[str] = config["watch_dirs"]
+        self._watch_exts = frozenset(config["watch_extensions"])
+        self._bazel_flags: list[str] = config["bazel_flags"]
         self._hub = hub
         self._bazel_bin = bazel_bin
         self._build_cmd = build_cmd
@@ -619,16 +608,10 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 def main(argv: list[str]) -> int:
     args = parse_args(argv)
     config = json.loads(Path(args.config).read_text(encoding="utf-8"))
-    host = args.host or os.environ.get("HOST") or config.get("default_host", "0.0.0.0")
-    port = (
-        args.port
-        if args.port is not None
-        else (
-            args.positional_port
-            if args.positional_port is not None
-            else int(os.environ.get("PORT", config.get("default_port", 8080)))
-        )
-    )
+    host = args.host or os.environ.get("HOST") or config["default_host"]
+    port = args.port if args.port is not None else args.positional_port
+    if port is None:
+        port = int(os.environ.get("PORT", config["default_port"]))
     ws_env = args.workspace or os.environ.get("BUILD_WORKSPACE_DIRECTORY")
     workspace = Path(ws_env).resolve() if ws_env else None
     runfiles_root = Path.cwd().resolve()
@@ -642,7 +625,7 @@ def main(argv: list[str]) -> int:
 
     hub = ReloadHub()
     store = AssetStore(config, workspace, runfiles_root)
-    live_reload_path = config.get("live_reload_path", "/__blood_reload")
+    live_reload_path = config["live_reload_path"]
     handler_cls = make_handler(store, hub, config["wasm_target"], live_reload_path)
     try:
         server = ThreadingDevServer((host, port), handler_cls)
