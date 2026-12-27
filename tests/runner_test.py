@@ -124,6 +124,7 @@ class RunnerWasmLdTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("sudo apt install lld", result.stderr)
         self.assertIn("--action_env=BLOOD_WASM_LD", result.stderr)
+        self.assertIn("wasm_ld = /path/to/wasm-ld", result.stderr)
 
 
 if __name__ == "__main__":
