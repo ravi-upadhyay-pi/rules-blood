@@ -201,22 +201,10 @@ def _test_dev_server():
     _assert_eq(cfg["default_port"], DEFAULT_DEV_PORT, "dev_server_default_port")
     _assert_eq(cfg["live_reload_path"], DEFAULT_LIVE_RELOAD_PATH, "dev_server_default_live_reload_path")
 
-def _starlark_core_test_impl(ctx):
+def check_starlark_core():
+    """Fails if any assertion does not hold. Called while loading `tests/`, in both build systems."""
     _test_toolchain()
     _test_targets()
     _test_package()
     _test_pkgs()
     _test_dev_server()
-
-    out = ctx.actions.declare_file(ctx.label.name + ".sh")
-    ctx.actions.write(
-        output = out,
-        is_executable = True,
-        content = "#!/bin/sh\necho 'All starlark core assertions passed.'\n",
-    )
-    return [DefaultInfo(executable = out)]
-
-starlark_core_test = rule(
-    implementation = _starlark_core_test_impl,
-    test = True,
-)

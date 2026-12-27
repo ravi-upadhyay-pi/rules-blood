@@ -1,0 +1,24 @@
+# Used when this repository is checked out on its own. A larger workspace uses its own `.buckconfig`.
+[cells]
+rules_blood = .
+toolchains = tests/toolchains
+prelude = prelude
+none = none
+
+[external_cells]
+prelude = bundled
+
+# The Buck2 prelude refers to these names.
+[cell_aliases]
+config = prelude
+ovr_config = prelude
+fbcode = none
+fbsource = none
+fbcode_macros = none
+buck = none
+
+[parser]
+target_platform_detector_spec = target:rules_blood//...->prelude//platforms:default
+
+[build]
+execution_platforms = prelude//platforms:default

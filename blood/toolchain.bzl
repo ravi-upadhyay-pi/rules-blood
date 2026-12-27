@@ -16,7 +16,6 @@
 
 load(
     "//starlark:toolchain.bzl",
-    "BLOOD_VERSIONS",
     "COMPILER_RELPATH",
     "DEFAULT_BLOOD_REPO",
     "SYSROOT_RELPATH",

@@ -16,10 +16,10 @@
 
 package(default_visibility = ["//visibility:public"])
 
-exports_files([
-    "dev_server.bzl",
-    "package.bzl",
-    "pkgs.bzl",
-    "targets.bzl",
-    "toolchain.bzl",
-])
+exports_files(glob(["*.bzl"]))
+
+filegroup(
+    name = "rules",
+    srcs = glob(["*.bzl"]),
+    visibility = ["//tests:__pkg__"],
+)

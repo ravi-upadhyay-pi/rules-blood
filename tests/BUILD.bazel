@@ -14,7 +14,9 @@
 
 load("//blood:defs.bzl", "blood_binary", "blood_library", "blood_test", "blood_wasm", "blood_wasm_dev_server")
 load(":py_test_rule.bzl", "py_script_test")
-load(":starlark_core_test.bzl", "starlark_core_test")
+load(":starlark_core_test.bzl", "check_starlark_core")
+
+check_starlark_core()
 
 blood_library(
     name = "smoke",
@@ -93,26 +95,13 @@ blood_wasm_dev_server(
     wasm_name = "hello.wasm",
 )
 
-starlark_core_test(
-    name = "starlark_core_test",
-    size = "small",
-)
-
 py_script_test(
     name = "starlark_purity_test",
     size = "small",
     data = [
-        "//:buck2/defs.bzl",
-        "//:buck2/toolchain.bzl",
-        "//blood:defs.bzl",
-        "//blood:extensions.bzl",
-        "//blood:pkgs.bzl",
-        "//blood:toolchain.bzl",
-        "//starlark:dev_server.bzl",
-        "//starlark:package.bzl",
-        "//starlark:pkgs.bzl",
-        "//starlark:targets.bzl",
-        "//starlark:toolchain.bzl",
+        "//:buck2_rules",
+        "//blood:rules",
+        "//starlark:rules",
     ],
     main = "starlark_purity_test.py",
 )
