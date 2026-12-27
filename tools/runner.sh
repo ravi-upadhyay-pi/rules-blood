@@ -130,7 +130,7 @@ find_wasm_ld() {
 resolve_wasm_ld() {
   if [ -n "${BLOOD_WASM_LD:-}" ]; then
     if ! command -v "$BLOOD_WASM_LD" >/dev/null 2>&1; then
-      printf 'rules_blood: BLOOD_WASM_LD=%s is not an executable file.\n' "$BLOOD_WASM_LD" >&2
+      printf 'rules_blood: BLOOD_WASM_LD=%s is not an executable file. Fix or remove that setting.\n' "$BLOOD_WASM_LD" >&2
       exit 1
     fi
     return
@@ -142,7 +142,12 @@ rules_blood: WebAssembly targets need LLVM's `wasm-ld`, and none was found.
   Debian/Ubuntu: sudo apt install lld
   Fedora:        sudo dnf install lld
   macOS:         brew install lld
-  Elsewhere:     bazel build --action_env=BLOOD_WASM_LD=/path/to/wasm-ld ...
+  Any system:    install Rust with rustup, which includes a copy
+If it is installed somewhere else, name it:
+  Bazel: bazel build --action_env=BLOOD_WASM_LD=/path/to/wasm-ld ...
+  Buck2: in .buckconfig.local, add
+           [blood]
+           wasm_ld = /path/to/wasm-ld
 HINT
     exit 1
   fi
@@ -151,17 +156,14 @@ HINT
 
 case "$MODE" in
   check)
-    OUT_ABS=$(abs_path "$OUT_PATH")
     (cd "$WS" && "$BLOOD_ABS" check "$@")
-    mkdir -p "$(dirname "$OUT_ABS")"
-    : > "$OUT_ABS"
+    : > "$OUT_PATH"
     ;;
   build)
     case " $* " in
       *" --target wasm32"*) resolve_wasm_ld ;;
     esac
     OUT_ABS=$(abs_path "$OUT_PATH")
-    mkdir -p "$(dirname "$OUT_ABS")"
     (cd "$WS" && "$BLOOD_ABS" build "$@" -o "$OUT_ABS")
     ;;
   test)
