@@ -23,7 +23,7 @@ def _cap_list(caps):
 def render_package_blood(
         pkg_name,
         entry = "",
-        dep_specs = None,
+        deps = None,
         caps = None,
         allow_ffi = False,
         ffi_symbols = None,
@@ -33,7 +33,7 @@ def render_package_blood(
     Args:
       pkg_name: Blood package namespace name.
       entry: Optional entry point symbol (empty for libraries).
-      dep_specs: List of dicts with keys `pkg_name`, `caps`, and `allow_ffi`.
+      deps: List of values with fields `pkg_name`, `caps`, and `allow_ffi`.
       caps: Optional capability names without leading dot (e.g. `["Fs"]`).
       allow_ffi: Whether the package enables FFI.
       ffi_symbols: C symbols imported or exported via FFI.
@@ -47,16 +47,16 @@ def render_package_blood(
         lines.append('    entry: "{}"'.format(entry))
     if caps:
         lines.append("    caps: {}".format(_cap_list(caps)))
-    if dep_specs:
+    if deps:
         lines.append("    deps: [")
-        for dep in dep_specs:
+        for dep in deps:
             parts = [
-                'name: "{}"'.format(dep["pkg_name"]),
-                'source: .Path {{ path: "../{}" }}'.format(dep["pkg_name"]),
+                'name: "{}"'.format(dep.pkg_name),
+                'source: .Path {{ path: "../{}" }}'.format(dep.pkg_name),
             ]
-            if dep.get("caps"):
-                parts.append("caps: {}".format(_cap_list(dep["caps"])))
-            if dep.get("allow_ffi"):
+            if dep.caps:
+                parts.append("caps: {}".format(_cap_list(dep.caps)))
+            if dep.allow_ffi:
                 parts.append("allow_ffi: true")
             lines.append("        Dep { " + ", ".join(parts) + " }")
         lines.append("    ]")
@@ -85,27 +85,16 @@ def render_workspace_blood(member_names, grants = None):
     return "\n".join(lines) + "\n"
 
 def dedupe_packages(packages):
-    """Deduplicates transitive package records by `pkg_name`, failing on conflicts.
+    """Returns `packages` without repeats, failing if two targets share a `pkg_name`.
 
-    Each element of `packages` must be a dict containing at least `pkg_name`
-    and `label` (string target identifier).
+    Each package has fields `pkg_name` and `label` (string target identifier).
     """
-    seen = {}
-    ordered = []
+    by_name = {}
     for pkg in packages:
-        name = pkg["pkg_name"]
-        prev = seen.get(name)
-        if prev != None:
-            if prev["label"] != pkg["label"]:
-                fail("Duplicate Blood package name {!r} from {} and {}".format(
-                    name,
-                    prev["label"],
-                    pkg["label"],
-                ))
-            continue
-        seen[name] = pkg
-        ordered.append(pkg)
-    return ordered
+        other = by_name.setdefault(pkg.pkg_name, pkg)
+        if other.label != pkg.label:
+            fail("Duplicate Blood package name {!r} from {} and {}".format(pkg.pkg_name, other.label, pkg.label))
+    return by_name.values()
 
 def relative_path(path, directory):
     """Returns `path` relative to `directory`, or None when `path` is outside it."""
@@ -116,18 +105,19 @@ def relative_path(path, directory):
         return path[len(prefix):]
     return None
 
-def render_stage_spec(workspace_path, staged_packages):
-    """Renders the tab-separated staging manifest consumed by `tools/runner.sh`.
+def stage_files(workspace, packages):
+    """Lays out a Blood workspace, as a dict of workspace-relative path to file.
 
     Args:
-      workspace_path: Path to the generated `workspace.blood` file.
-      staged_packages: List of dicts with keys `pkg_name`, `manifest_path`, and
-        `srcs` (list of `(src_path, rel_path)` tuples).
+      workspace: The generated `workspace.blood` file.
+      packages: List of values with fields `pkg_name`, `manifest` (file), and
+        `srcs` (list of `(file, package-relative path)` tuples).
     """
-    lines = ["{}\tworkspace.blood".format(workspace_path)]
-    for pkg in staged_packages:
-        name = pkg["pkg_name"]
-        lines.append("{}\t{}/package.blood".format(pkg["manifest_path"], name))
-        for src_path, rel_path in pkg["srcs"]:
-            lines.append("{}\t{}/{}".format(src_path, name, rel_path))
-    return "\n".join(lines) + "\n"
+    staged = {"workspace.blood": workspace}
+    for pkg in packages:
+        for file, path in [(pkg.manifest, "package.blood")] + list(pkg.srcs):
+            path = "{}/{}".format(pkg.pkg_name, path)
+            if path in staged:
+                fail("Both {} and {} would be staged at {}".format(staged[path], file, path))
+            staged[path] = file
+    return staged
