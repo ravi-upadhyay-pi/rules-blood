@@ -40,13 +40,11 @@ load(
 )
 load(
     "//starlark:targets.bzl",
-    "EXECUTABLE_EMITS",
     "TARGET_WASM32",
     "VALID_EMITS",
     "build_compiler_args",
     "default_output_name",
     "effective_allow_ffi",
-    "is_library_emit",
     "is_native_executable",
     "is_wasm_target",
     "manifest_entry",
@@ -193,8 +191,6 @@ blood_library = rule(
 
 def _blood_binary_impl(ctx):
     pkg_name = ctx.attr.package_name or ctx.label.name
-    is_lib = is_library_emit(ctx.attr.emit)
-    is_wasm = is_wasm_target(ctx.attr.target)
     self_pkg = _make_self_package(
         ctx,
         pkg_name,
@@ -225,28 +221,30 @@ def _blood_binary_impl(ctx):
         use_default_shell_env = True,
     )
 
-    if is_lib or is_wasm:
-        providers = [DefaultInfo(files = depset([out]), runfiles = ctx.runfiles(files = [out]))]
-        if is_wasm:
-            providers.append(BloodWasmInfo(
-                wasm = out,
-                label = ctx.label,
-                srcs = depset([src for pkg in packages for src, _ in pkg.srcs]),
-            ))
-        return providers
-    return [DefaultInfo(files = depset([out]), executable = out)]
+    if is_native_executable(ctx.attr.target, ctx.attr.emit):
+        return [DefaultInfo(files = depset([out]), executable = out)]
+    providers = [DefaultInfo(files = depset([out]), runfiles = ctx.runfiles(files = [out]))]
+    if is_wasm_target(ctx.attr.target):
+        providers.append(BloodWasmInfo(
+            wasm = out,
+            label = ctx.label,
+            srcs = depset([src for pkg in packages for src, _ in pkg.srcs]),
+        ))
+    return providers
+
+_BINARY_ATTRS = dict(_common_attrs(), **{
+    "emit": attr.string(default = "", values = VALID_EMITS),
+    "entry": attr.string(default = ""),
+    "grants": attr.string_list(default = []),
+    "out": attr.string(default = ""),
+    "release": attr.bool(default = False),
+    "target": attr.string(default = ""),
+})
 
 _blood_binary_rule = rule(
-    doc = "Compiles a Blood executable or library artifact (native or WASM).",
+    doc = "Compiles a Blood library or other artifact that does not run on this machine.",
     implementation = _blood_binary_impl,
-    attrs = dict(_common_attrs(), **{
-        "emit": attr.string(default = "", values = list(VALID_EMITS)),
-        "entry": attr.string(default = ""),
-        "grants": attr.string_list(default = []),
-        "out": attr.string(default = ""),
-        "release": attr.bool(default = False),
-        "target": attr.string(default = ""),
-    }),
+    attrs = _BINARY_ATTRS,
     toolchains = [TOOLCHAIN_TYPE],
 )
 
@@ -254,14 +252,7 @@ _blood_executable_rule = rule(
     doc = "Compiles a runnable native Blood executable.",
     implementation = _blood_binary_impl,
     executable = True,
-    attrs = dict(_common_attrs(), **{
-        "emit": attr.string(default = "", values = list(EXECUTABLE_EMITS)),
-        "entry": attr.string(default = ""),
-        "grants": attr.string_list(default = []),
-        "out": attr.string(default = ""),
-        "release": attr.bool(default = False),
-        "target": attr.string(default = ""),
-    }),
+    attrs = _BINARY_ATTRS,
     toolchains = [TOOLCHAIN_TYPE],
 )
 
