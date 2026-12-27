@@ -50,7 +50,6 @@ load(
     "is_wasm_target",
     "manifest_entry",
     "runner_args",
-    "validate_emit",
     "wasm_ld_flags",
 )
 load(
@@ -91,10 +90,9 @@ def _test_targets():
     _assert_eq(is_wasm_target("x86_64-unknown-linux-gnu"), False, "is_wasm_target_false")
     _assert_eq(is_library_emit("cdylib"), True, "is_library_emit_cdylib")
     _assert_eq(is_library_emit("exe"), False, "is_library_emit_exe")
-    _assert_eq(validate_emit(""), "", "validate_emit_empty")
-    _assert_eq(validate_emit("cdylib"), "cdylib", "validate_emit_cdylib")
     _assert_eq(is_native_executable("", ""), True, "is_native_executable_default")
     _assert_eq(is_native_executable(TARGET_WASM32, "cdylib"), False, "is_native_executable_wasm")
+    _assert_eq(is_native_executable("", "ir"), False, "is_native_executable_ir")
     _assert_eq(default_output_name("app", target = TARGET_WASM32), "app.wasm", "default_output_name_wasm")
     _assert_eq(default_output_name("app", target = TARGET_WASM32, out = "custom.wasm"), "custom.wasm", "default_output_name_override")
     _assert_eq(manifest_entry("app"), "app.main", "manifest_entry_exe")

@@ -15,7 +15,7 @@
 """Pure-Starlark Blood target triples, emit modes, and compiler flag builders."""
 
 TARGET_WASM32 = "wasm32-unknown-unknown"
-VALID_EMITS = ("", "exe", "dylib", "cdylib", "staticlib", "ir")
+VALID_EMITS = ["", "exe", "dylib", "cdylib", "staticlib", "ir"]
 EXECUTABLE_EMITS = ("", "exe")
 LIBRARY_EMITS = ("cdylib", "dylib", "staticlib")
 WASM_REQUIRED_LD_FLAGS = ("--export-memory",)
@@ -27,12 +27,6 @@ def is_wasm_target(target):
 def is_library_emit(emit):
     """Returns True when `emit` produces a library artifact rather than an executable."""
     return emit in LIBRARY_EMITS
-
-def validate_emit(emit):
-    """Validates `emit` against `VALID_EMITS`, failing if unsupported."""
-    if emit not in VALID_EMITS:
-        fail("Unsupported Blood emit {!r}; expected one of {}".format(emit, list(VALID_EMITS)))
-    return emit
 
 def is_native_executable(target, emit):
     """Returns True when the target produces a runnable host executable."""
