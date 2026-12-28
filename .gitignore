@@ -1,0 +1,5 @@
+bazel-*
+buck-out/
+.blood
+.buckconfig.local
+MODULE.bazel.lock
