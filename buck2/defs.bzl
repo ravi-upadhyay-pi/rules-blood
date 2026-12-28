@@ -354,3 +354,26 @@ blood_lint_fix = rule(
         "grants": attrs.list(attrs.string(), default = []),
     }),
 )
+
+def _blood_check_test_impl(ctx):
+    """Runs `blood check` on `pkg` and its transitive dependencies as a test target."""
+    packages = dedupe_packages(list(ctx.attrs.pkg[BloodInfo].transitive_packages.traverse()))
+    return [
+        DefaultInfo(),
+        ExternalRunnerTestInfo(
+            type = "blood",
+            command = [_runner_command(ctx, packages, "check", grants = ctx.attrs.grants)],
+            env = toolchain_env(_toolchain(ctx)),
+            run_from_project_root = True,
+        ),
+    ]
+
+blood_check_test = rule(
+    doc = "Runs `blood check` on a `blood_library` target without adding check overhead to its consumers.",
+    impl = _blood_check_test_impl,
+    attrs = {
+        "grants": attrs.list(attrs.string(), default = []),
+        "pkg": attrs.dep(providers = [BloodInfo]),
+        "_blood_toolchain": blood_toolchain_dep(),
+    },
+)

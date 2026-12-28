@@ -12,7 +12,8 @@ To avoid duplicating compiler logic across build systems, the repository is desi
 
 | Directory | Role |
 |---|---|
-| `starlark/` | Logic shared by build systems: compiler flags, generated manifests, source layout, releases, and the package catalog |
+| `starlark/` | Logic shared by both build systems: compiler flags, generated manifests, source layout, releases, and the package catalog |
+| `bazel/` | Bazel rules, toolchain, and `@blood_pkgs` |
 | `buck2/` | Buck2 rules, default toolchain, and first-party packages |
 | `pkgs/` | Public Buck2 targets for Blood's first-party packages (`@rules_blood//pkgs:<name>`) |
 | `tools/` | The workspace-staging runner (`runner.blood`), bootstrapped with the downloaded Blood compiler |
@@ -21,8 +22,8 @@ To avoid duplicating compiler logic across build systems, the repository is desi
 
 | To build | Requirement |
 |---|---|
-| Native targets | Clang 16 or newer (or an explicit `[blood] cc` setting) |
-| WebAssembly targets | A configured `wasm-ld` target (such as `third_party//zig:wasm_ld`) or `wasm-ld` on `PATH` |
+| Native targets | Clang 16 or newer (or an explicit `[blood] cc` / `BLOOD_CC` setting) |
+| WebAssembly targets | A configured `wasm-ld` target (such as `third_party//zig:wasm_ld`), explicit `BLOOD_WASM_LD`, or `wasm-ld` on `PATH` |
 
 The Blood compiler itself (`0.0.22` for Linux x86-64/arm64 and macOS arm64) is downloaded at a pinned version. A copy in `~/.blood` is not used.
 
@@ -37,7 +38,7 @@ wasm_ld = third_party//zig:wasm_ld
 # cc = /path/to/clang
 ```
 
-Values containing `//` are Buck2 executable targets, built automatically when needed. They must start with a cell name, such as `third_party//zig:wasm_ld` or `root//tools:clang`. Workspaces that only build native Blood targets do not need a `third_party` cell or a `[blood] wasm_ld` setting.
+Values containing `//` are Buck2 executable targets, built automatically when needed. They must start with a cell name, such as `third_party//zig:wasm_ld` or `root//tools:clang`. Workspaces that only build native Blood targets do not need a `third_party` cell or a `[blood] wasm_ld` setting. In Bazel, pass `--action_env=BLOOD_WASM_LD=/path/to/wasm-ld` or `--action_env=BLOOD_CC=/path/to/clang` if the tools are not on `PATH`.
 
 On macOS, Apple's Clang cannot target WebAssembly. Install Homebrew's `llvm` and set `cc = /opt/homebrew/opt/llvm/bin/clang`.
 
@@ -129,6 +130,7 @@ Load the Buck2 rules from `@rules_blood//buck2:defs.bzl`:
 | `blood_lint` | Runs `blood lint` on `srcs` (scoped to this package, not transitive `deps`). |
 | `blood_lint_fix` | Runnable target (`buck2 run`) that runs `blood lint --fix` on this package and writes fixes back to `srcs`. |
 | `blood_wasm` | Compiles a `wasm32-unknown-unknown` `cdylib` `.wasm` module that exports linear memory (`--export-memory`). |
+| `blood_check_test` | Runs `blood check` on a `blood_library` target (`pkg`) and its transitive `deps` as a test, without adding check overhead to consumers. |
 
 ### Shared Attributes
 
@@ -265,8 +267,47 @@ blood_binary(
 | `lz4` | LZ4 compression and decompression |
 | `abi`, `ui_authority`, `ui_doc`, `ui_handoff`, `ui_render_plan`, `ui_tokens` | Sub-packages underlying `ui` |
 
+## Bazel (Bzlmod) Setup
+
+Add `rules_blood` to `MODULE.bazel` and register the pinned Blood toolchain (`0.0.22` for Linux x86-64/arm64 and macOS arm64):
+
+```starlark
+bazel_dep(name = "rules_blood", version = "0.1.0")
+git_override(
+    module_name = "rules_blood",
+    commit = "<commit>",
+    remote = "https://github.com/ravi-upadhyay-pi/rules-blood.git",
+)
+
+blood = use_extension("@rules_blood//bazel:extensions.bzl", "blood")
+blood.toolchain(version = "0.0.22")
+use_repo(blood, "blood_pkgs", "blood_toolchains")
+register_toolchains("@blood_toolchains//:all")
+```
+
+Load the Bazel rules from `@rules_blood//bazel:defs.bzl`. External Bazel consumers depend on Blood's first-party libraries via `@blood_pkgs//:<name>` (with browser host assets `ui/web/js/*.js` and `ui/linux/shaders.wgsl.inc` under `@blood_pkgs`). Inside this repository, `pkgs/BUILD.bazel` aliases `//pkgs:<name>` to `@blood_pkgs//:<name>` so the shared test fixture uses the same labels in both build systems; those aliases are not usable from external Bazel workspaces while `MODULE.bazel` marks `blood_pkgs` as a dev dependency.
+
+### Buck2 vs Bazel Differences
+
+Shared public rules accept the same attribute names and defaults in both build systems. Inherent platform differences:
+
+| Area | Buck2 | Bazel |
+|---|---|---|
+| `srcs` | Files or directories (used by `//pkgs:*`) | `.blood` files only (`allow_files = [".blood"]`) |
+| `blood_library` `check = True` | Runs on direct `buck2 build`, skipped on consumers | Validation action runs on direct build and on consumers (unless `--norun_validations`) |
+| `blood_binary` / `blood_lint` | Direct `rule(...)`s | Macro wrappers (required for static `executable` and `*_test` naming; `target`/`emit` cannot be `select()`ed) |
+| `BloodWasmInfo.srcs` | `list` | `depset[File]` |
+| `blood_test` `data` | Staged at `f.short_path` | Staged at package-relative path (falls back to `f.basename` for external/cross-package files) |
+| `blood_test` / `blood_lint` `size` | Not applicable | Standard Bazel test attribute |
+| `blood_lint_fix` writeback | Filters `src.is_source` | Filters `src.is_source` and excludes external repos (`../`) |
+| First-party labels (external consumers) | `@rules_blood//pkgs:<name>` | `@blood_pkgs//:<name>` (in-repo tests also use `//pkgs:<name>` aliases) |
+| `wasm-ld` | Hermetic `third_party//zig:wasm_ld` via `[blood] wasm_ld` | `PATH` or `--action_env=BLOOD_WASM_LD=/path/to/wasm-ld` (CI uses `mlugg/setup-zig` `0.17.1` with `tools/zig_wasm_ld.sh`) |
+
 ## Development
+
+Run the tests in Buck2 and Bazel (both include `*_pkg_check` targets running `blood check` on every exposed first-party package without adding check overhead to ordinary consumers):
 
 ```sh
 buck2 build //... && buck2 test //...
+bazel test --action_env=BLOOD_WASM_LD=/path/to/wasm-ld //...
 ```

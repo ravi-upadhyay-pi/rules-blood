@@ -1,10 +1,21 @@
-load("//buck2:defs.bzl", "blood_binary", "blood_library", "blood_lint", "blood_lint_fix", "blood_test", "blood_wasm")
+load("//buck2:defs.bzl", "blood_binary", "blood_check_test", "blood_library", "blood_lint", "blood_lint_fix", "blood_test", "blood_wasm")
 load(":lint_test_rules.bzl", "blood_lint_expect_fail")
 load(":run_test.bzl", "run_test")
+load(":shared_targets.bzl", "declare_shared_targets")
 load(":starlark_core_test.bzl", "check_starlark_core")
 load(":toolchain_test_rules.bzl", "same_artifact_test")
 
 check_starlark_core()
+
+declare_shared_targets(
+    blood_binary = blood_binary,
+    blood_check_test = blood_check_test,
+    blood_library = blood_library,
+    blood_lint = blood_lint,
+    blood_lint_fix = blood_lint_fix,
+    blood_test = blood_test,
+    blood_wasm = blood_wasm,
+)
 
 # Gives the runner the same file name in Buck2 and Bazel.
 export_file(
@@ -34,12 +45,6 @@ same_artifact_test(
     target = "//tools:runner",
 )
 
-blood_binary(
-    name = "starlark_purity",
-    caps = ["Env", "Fs", "Stdio"],
-    srcs = ["starlark_purity.blood"],
-)
-
 run_test(
     name = "starlark_purity_test",
     command = [
@@ -48,58 +53,13 @@ run_test(
         "$(location //starlark:rules)",
         "--adapter",
         "$(location //buck2:rules)",
+        "$(location //:bazel_rules)/bazel",
     ],
-)
-
-blood_test(
-    name = "starlark_purity_unit_test",
-    caps = ["Env", "Fs", "Stdio"],
-    package_name = "starlark_purity",
-    srcs = [
-        "starlark_purity.blood",
-        "starlark_purity_tests.blood",
-    ],
-)
-
-blood_lint(
-    name = "starlark_purity_lint",
-    caps = ["Env", "Fs", "Stdio"],
-    dead = True,
-    entries = ["starlark_purity.main"],
-    package_name = "starlark_purity",
-    srcs = [
-        "starlark_purity.blood",
-        "starlark_purity_tests.blood",
-    ],
-)
-
-blood_library(
-    name = "smoke",
-    srcs = ["smoke.blood"],
-)
-
-blood_binary(
-    name = "hello_bin",
-    srcs = ["hello_bin.blood"],
-    deps = [":smoke"],
 )
 
 run_test(
     name = "binary_test",
     command = ["$(exe :hello_bin)"],
-)
-
-blood_test(
-    name = "smoke_test",
-    srcs = ["smoke.blood"],
-)
-
-blood_test(
-    name = "data_pkg_root_test",
-    caps = ["Env", "Fs"],
-    data = ["data/fixture.txt"],
-    package_name = "data_pkg_root_tests",
-    srcs = ["data_and_pkg_root_tests.blood"],
 )
 
 # Verify `blood_test` exposes `RunInfo` so targets can also be executed via `buck2 run`.
@@ -108,61 +68,12 @@ run_test(
     exe = ":data_pkg_root_test",
 )
 
-blood_lint(
-    name = "smoke_lint",
-    srcs = ["smoke.blood"],
-)
-
-# Lint scoping: `lint_scoped_clean` depends on `lint_dirty_dep` and must pass without linting its dependency.
-blood_library(
-    name = "lint_dirty_dep",
-    srcs = ["lint_dirty_dep.blood"],
-)
-
-blood_lint(
-    name = "lint_scoped_clean",
-    srcs = ["lint_scoped_clean.blood"],
-    deps = [":lint_dirty_dep"],
-)
-
-# Runs lint commands for the tests below.
-blood_binary(
-    name = "lint_check",
-    caps = ["Env", "Fs", "Process", "Stdio"],
-    srcs = ["lint_check.blood"],
-)
-
-blood_lint(
-    name = "lint_check_lint",
-    caps = ["Env", "Fs", "Process", "Stdio"],
-    dead = True,
-    entries = ["lint_check.main"],
-    package_name = "lint_check",
-    srcs = ["lint_check.blood"],
-)
-
-# Dead-code analysis: pass when all definitions are reachable from `entries`, fail when `unused_helper` is unreachable.
-blood_lint(
-    name = "lint_dead_clean",
-    dead = True,
-    entries = ["lint_dead_clean.entry"],
-    srcs = ["lint_dead_clean.blood"],
-)
-
 blood_lint_expect_fail(
     name = "lint_dead_dirty_test",
     entries = ["lint_dead_dirty.entry"],
     expected_symbol = "unused_helper",
     package_name = "lint_dead_dirty",
     srcs = ["lint_dead_dirty.blood"],
-)
-
-# Runnable autofix target and end-to-end test verifying `--dry-run` and scoped writeback.
-blood_lint_fix(
-    name = "lint_dirty_fix",
-    package_name = "lint_fix_fixture",
-    srcs = ["lint_fix_fixture.blood"],
-    deps = [":lint_dirty_dep"],
 )
 
 # Points at the source file itself, which is the path that the fix target writes to.
@@ -183,97 +94,11 @@ run_test(
     exe = ":lint_dirty_fix",
 )
 
-blood_wasm(
-    name = "hello_wasm",
-    srcs = ["hello_wasm.blood"],
-    ffi_symbols = ["hello_answer"],
-    deps = [":smoke"],
-)
-
-blood_wasm(
-    name = "counter_ui",
-    srcs = ["counter_ui.blood"],
-    ffi_symbols = ["counter_quads"],
-    deps = [
-        "//pkgs:ui",
-        "//pkgs:ui_web",
-    ],
-)
-
-blood_test(
-    name = "graphics_test",
-    srcs = ["graphics_tests.blood"],
-    deps = [
-        "//pkgs:color",
-        "//pkgs:materials",
-        "//pkgs:math",
-        "//pkgs:motion",
-        "//pkgs:noise",
-        "//pkgs:timeline",
-    ],
-)
-
-MEDIA_DEPS = [
-    "//pkgs:audio",
-    "//pkgs:audio_sfx",
-    "//pkgs:image",
-    "//pkgs:shader",
-    "//pkgs:svg",
-]
-
-blood_wasm(
-    name = "media_wasm",
-    # `audio` declares it, and a package must allow whatever its dependencies declare.
-    caps = ["Fs"],
-    srcs = ["media_wasm.blood"],
-    ffi_symbols = ["media_probe"],
-    deps = MEDIA_DEPS,
-)
-
-# The same module for browsers without SIMD.
-blood_wasm(
-    name = "media_wasm_no_simd",
-    cpu = "-mno-simd128",
-    package_name = "media_wasm",
-    caps = ["Fs"],
-    srcs = ["media_wasm.blood"],
-    ffi_symbols = ["media_probe"],
-    deps = MEDIA_DEPS,
-)
-
-blood_binary(
-    name = "wasm_simd_check",
-    caps = ["Env", "Fs", "Stdio"],
-    srcs = ["wasm_simd_check.blood"],
-)
-
 run_test(
     name = "wasm_simd_test",
     command = [
         "$(exe :wasm_simd_check)",
         "$(location :media_wasm)",
         "$(location :media_wasm_no_simd)",
-    ],
-)
-
-blood_test(
-    name = "wasm_simd_unit_test",
-    caps = ["Env", "Fs", "Stdio"],
-    package_name = "wasm_simd_check",
-    srcs = [
-        "wasm_simd_check.blood",
-        "wasm_simd_check_tests.blood",
-    ],
-)
-
-blood_lint(
-    name = "wasm_simd_lint",
-    caps = ["Env", "Fs", "Stdio"],
-    dead = True,
-    entries = ["wasm_simd_check.main"],
-    package_name = "wasm_simd_check",
-    srcs = [
-        "wasm_simd_check.blood",
-        "wasm_simd_check_tests.blood",
     ],
 )
