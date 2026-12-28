@@ -34,6 +34,7 @@ load(
     "effective_allow_ffi",
     "is_native_executable",
     "is_wasm_target",
+    "lint_args",
     "manifest_entry",
     "runner_args",
     "wasm_ld_flags",
@@ -262,41 +263,133 @@ def blood_wasm(name, ld_flags = None, **kwargs):
         **kwargs
     )
 
-def _blood_test_impl(ctx):
-    pkg_name = ctx.attr.package_name or ctx.label.name
-    self_pkg = _make_self_package(ctx, pkg_name, entry = "")
-    packages, _ = _collect_packages(self_pkg, ctx.attr.deps)
+def _shell_quote(value):
+    return "'" + value.replace("'", "'\\''") + "'"
 
+def _write_runner_executable(
+        ctx,
+        self_pkg,
+        packages,
+        mode,
+        extra_args = None,
+        writeback_file = None,
+        forward_args = False):
+    """Generates an executable launcher and runfiles tree for `test`, `lint`, and `lint-fix` targets.
+
+    When `forward_args` is True, CLI flags passed by the caller (such as `--dry-run`)
+    are appended to `tools/runner.sh` via `"$@"`.
+    """
     tc = ctx.toolchains[TOOLCHAIN_TYPE].bloodinfo
     spec_file, stage_inputs = _write_stage_files(ctx, packages, grants = ctx.attr.grants, use_short_path = True)
 
-    test_bin = ctx.actions.declare_file(ctx.label.name + ".sh")
+    out_arg = "./" + writeback_file.short_path if writeback_file else ""
+    args = runner_args(
+        "./" + tc.blood.short_path,
+        "./" + tc.sysroot.short_path,
+        "./" + spec_file.short_path,
+        mode,
+        out_arg,
+        extra_args = extra_args,
+    )
+    quoted_args = " ".join([_shell_quote(arg) for arg in args])
+    if forward_args:
+        quoted_args += ' "$@"'
+
+    launcher = ctx.actions.declare_file(ctx.label.name + ".sh")
     ctx.actions.write(
-        output = test_bin,
+        output = launcher,
         is_executable = True,
         content = """\
 #!/bin/sh
 set -eu
-export TMPDIR="${{TEST_TMPDIR:-/tmp}}"
-exec ./{runner} ./{blood} ./{sysroot} ./{spec} test ""
+export TMPDIR="${{TEST_TMPDIR:-${{TMPDIR:-/tmp}}}}"
+exec {runner} {args}
 """.format(
-            runner = ctx.executable._runner.short_path,
-            blood = tc.blood.short_path,
-            sysroot = tc.sysroot.short_path,
-            spec = spec_file.short_path,
+            runner = _shell_quote("./" + ctx.executable._runner.short_path),
+            args = quoted_args,
         ),
     )
 
+    extra_runfiles = [writeback_file] if writeback_file else []
     runfiles = ctx.runfiles(
-        files = stage_inputs + [ctx.executable._runner],
+        files = stage_inputs + extra_runfiles + [ctx.executable._runner],
         transitive_files = tc.files,
     )
-    return [DefaultInfo(executable = test_bin, runfiles = runfiles)]
+    return [DefaultInfo(executable = launcher, runfiles = runfiles)]
+
+def _blood_test_impl(ctx):
+    pkg_name = ctx.attr.package_name or ctx.label.name
+    self_pkg = _make_self_package(ctx, pkg_name, entry = "")
+    packages, _ = _collect_packages(self_pkg, ctx.attr.deps)
+    return _write_runner_executable(ctx, self_pkg, packages, "test")
 
 blood_test = rule(
     doc = "Runs `blood test` on a Blood package and its transitive dependencies.",
     implementation = _blood_test_impl,
     test = True,
+    attrs = dict(_common_attrs(), **{
+        "grants": attr.string_list(default = []),
+    }),
+    toolchains = [TOOLCHAIN_TYPE],
+)
+
+def _blood_lint_impl(ctx):
+    pkg_name = ctx.attr.package_name or ctx.label.name
+    self_pkg = _make_self_package(ctx, pkg_name, entry = "")
+    packages, _ = _collect_packages(self_pkg, ctx.attr.deps)
+    return _write_runner_executable(
+        ctx,
+        self_pkg,
+        packages,
+        "lint",
+        extra_args = lint_args(pkg_name, dead = ctx.attr.dead, entries = ctx.attr.entries),
+    )
+
+_blood_lint_test = rule(
+    doc = "Runs `blood lint` on a Blood package (scoped to its own `srcs`).",
+    implementation = _blood_lint_impl,
+    test = True,
+    attrs = dict(_common_attrs(), **{
+        "dead": attr.bool(default = False),
+        "entries": attr.string_list(default = []),
+        "grants": attr.string_list(default = []),
+    }),
+    toolchains = [TOOLCHAIN_TYPE],
+)
+
+def blood_lint(**kwargs):
+    """Runs `blood lint` on a Blood package (scoped to its own `srcs`)."""
+    _blood_lint_test(**kwargs)
+
+def _blood_lint_fix_impl(ctx):
+    pkg_name = ctx.attr.package_name or ctx.label.name
+    self_pkg = _make_self_package(ctx, pkg_name, entry = "")
+    packages, _ = _collect_packages(self_pkg, ctx.attr.deps)
+
+    # Only include editable files inside the current workspace (excluding generated outputs and external repos).
+    writeback_file = ctx.actions.declare_file("_{}/writeback.tsv".format(ctx.label.name))
+    ctx.actions.write(
+        output = writeback_file,
+        content = "".join([
+            "{}\t{}/{}\n".format(src.short_path, pkg_name, rel)
+            for src, rel in self_pkg.srcs
+            if src.is_source and not src.short_path.startswith("../")
+        ]),
+    )
+    return _write_runner_executable(
+        ctx,
+        self_pkg,
+        packages,
+        "lint-fix",
+        extra_args = lint_args(pkg_name, fix = True),
+        writeback_file = writeback_file,
+        forward_args = True,
+    )
+
+blood_lint_fix = rule(
+    doc = "Runs `blood lint --fix` on a Blood package and writes fixes back to its `srcs`.",
+    implementation = _blood_lint_fix_impl,
+    executable = True,
     attrs = dict(_common_attrs(), **{
         "grants": attr.string_list(default = []),
     }),

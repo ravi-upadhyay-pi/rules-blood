@@ -6,7 +6,7 @@
 #   runner.sh <blood_bin> <sysroot_k2> <stage_spec> <mode> <out_or_stamp> [-- <extra_args...>]
 #
 # <stage_spec> lines have the form: <src_path>\t<dst_rel_path>
-# <mode> is one of: check | build | test | lint
+# <mode> is one of: check | build | test | lint | lint-fix
 set -eu
 
 BLOOD_BIN=$1
@@ -157,6 +157,45 @@ case "$MODE" in
     ;;
   lint)
     (cd "$WS" && "$BLOOD_ABS" lint "$@")
+    ;;
+  lint-fix)
+    WRITEBACK_ABS=$(abs_path "$OUT_PATH")
+    # Capture non-zero exit codes instead of aborting under `set -e` so autofixes still write back when unfixable warnings remain.
+    rc=0
+    (cd "$WS" && "$BLOOD_ABS" lint "$@") || rc=$?
+    dry_run=0
+    for arg in "$@"; do
+      if [ "$arg" = "--dry-run" ]; then
+        dry_run=1
+        break
+      fi
+    done
+    # Copy modified files listed in writeback.tsv back to the workspace unless `--dry-run` was requested.
+    if [ "$dry_run" -eq 0 ] && [ -n "$OUT_PATH" ] && [ -f "$WRITEBACK_ABS" ]; then
+      while IFS='	' read -r src rel || [ -n "$src" ]; do
+        [ -n "$src" ] || continue
+        staged="$WS/$rel"
+        [ -f "$staged" ] || continue
+        case "$src" in
+          /*) dest=$src ;;
+          *)
+            if [ -n "${BUILD_WORKSPACE_DIRECTORY:-}" ]; then
+              dest="$BUILD_WORKSPACE_DIRECTORY/$src"
+            else
+              dest=$(abs_path "$src")
+            fi
+            ;;
+        esac
+        # Skip byte-identical files so unchanged sources keep their existing mtimes.
+        if [ -e "$dest" ] && cmp -s "$staged" "$dest"; then
+          continue
+        fi
+        mkdir -p "$(dirname "$dest")"
+        # Overwrite contents in place to preserve existing file permissions and inodes.
+        cat "$staged" > "$dest"
+      done < "$WRITEBACK_ABS"
+    fi
+    exit "$rc"
     ;;
   *)
     printf 'rules_blood: unknown mode %s\n' "$MODE" >&2

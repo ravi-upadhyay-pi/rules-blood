@@ -90,12 +90,14 @@ Load the Bazel rules from `@rules_blood//blood:defs.bzl`:
 | `blood_library` | A package that other targets can depend on. Building it runs `blood check` unless `check = False`. |
 | `blood_binary` | Compiles a runnable native executable, or another artifact when `target` or `emit` is set. |
 | `blood_test` | Runs `blood test` on `srcs` and its transitive `deps`. |
+| `blood_lint` | Runs `blood lint` on `srcs` (scoped to this package, not transitive `deps`). |
+| `blood_lint_fix` | Runnable target (`bazel run` / `buck2 run`) that runs `blood lint --fix` on this package and writes fixes back to `srcs`. |
 | `blood_wasm` | Compiles a `wasm32-unknown-unknown` `cdylib` `.wasm` module that exports linear memory (`--export-memory`). |
 | `blood_wasm_dev_server` | Serves a `blood_wasm` target and static web assets over HTTP with SSE live reload on source edits. |
 
 ### Shared Attributes
 
-`blood_library`, `blood_binary`, `blood_test`, and `blood_wasm` share these attributes:
+`blood_library`, `blood_binary`, `blood_test`, `blood_lint`, `blood_lint_fix`, and `blood_wasm` share these attributes:
 
 | Attribute | Meaning |
 |---|---|
@@ -107,7 +109,37 @@ Load the Bazel rules from `@rules_blood//blood:defs.bzl`:
 | `allow_ffi` | Permits FFI without enumerating individual symbols. |
 | `ld_flags` | Extra linker flags passed under `ffi.common.Link`. |
 
-`blood_binary`, `blood_test`, and `blood_wasm` also accept `grants` (a list of `Grant { ... }` entries for `workspace.blood`). `blood_binary` and `blood_wasm` additionally accept `entry`, `out` (custom output filename), `release` (`True` for optimized builds), and `cpu` (which processor features to use; see [Older Browsers and Processors](#older-browsers-and-processors)).
+`blood_binary`, `blood_test`, `blood_lint`, `blood_lint_fix`, and `blood_wasm` also accept `grants` (a list of `Grant { ... }` entries for `workspace.blood`). `blood_lint` also accepts `dead` (`True` to enable dead-code analysis) and `entries` (entry symbols considered live when `dead = True`). `blood_binary` and `blood_wasm` additionally accept `entry`, `out` (custom output filename), `release` (`True` for optimized builds), and `cpu` (which processor features to use; see [Older Browsers and Processors](#older-browsers-and-processors)).
+
+## Linting
+
+`blood_lint` checks only the target's own `srcs` (leaving transitive `deps` unlinted). Set `dead = True` with `entries` to report unreachable definitions, and add `blood_lint_fix` to apply lint autofixes in place:
+
+```starlark
+load("@rules_blood//blood:defs.bzl", "blood_lint", "blood_lint_fix")
+
+blood_lint(
+    name = "hello_lint",
+    srcs = ["hello.blood"],
+    dead = True,
+    entries = ["hello.main"],
+    deps = [":greeter"],
+)
+
+blood_lint_fix(
+    name = "hello_lint_fix",
+    srcs = ["hello.blood"],
+    deps = [":greeter"],
+)
+```
+
+```sh
+bazel run //my_app:hello_lint_fix
+bazel run //my_app:hello_lint_fix -- --dry-run
+buck2 run //my_app:hello_lint_fix -- --dry-run
+```
+
+`blood 0.0.22` does not ship a formatter yet; only `blood lint --fix` autofixes are available.
 
 ## WebAssembly
 
@@ -244,7 +276,7 @@ deps = [
 
 ## Buck2
 
-`blood_library`, `blood_binary`, `blood_test`, and `blood_wasm` take the same attributes in Buck2. Load them from `@rules_blood//buck2:defs.bzl`.
+`blood_library`, `blood_binary`, `blood_test`, `blood_lint`, `blood_lint_fix`, and `blood_wasm` take the same attributes in Buck2. Load them from `@rules_blood//buck2:defs.bzl`.
 
 1. Run `buck2 init` if the project does not use Buck2 yet. It sets up the prelude and an execution platform.
 2. Add the rules to `.buckconfig`. The names `rules_blood` and `toolchains` are required:

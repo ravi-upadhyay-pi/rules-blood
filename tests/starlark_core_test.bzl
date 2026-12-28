@@ -34,6 +34,7 @@ load(
     "is_library_emit",
     "is_native_executable",
     "is_wasm_target",
+    "lint_args",
     "manifest_entry",
     "runner_args",
     "wasm_ld_flags",
@@ -97,6 +98,19 @@ def _test_targets():
         runner_args("blood", "sysroot.k2", "stage.tsv", "build", "app.wasm", extra_args = ["app"]),
         ["blood", "sysroot.k2", "stage.tsv", "build", "app.wasm", "--", "app"],
         "runner_args_with_extra",
+    )
+    _assert_eq(lint_args("app"), ["app"], "lint_args_default")
+    _assert_eq(lint_args("app", fix = True), ["--fix", "app"], "lint_args_fix")
+    _assert_eq(lint_args("app", dead = True), ["--dead", "app"], "lint_args_dead")
+    _assert_eq(
+        lint_args("app", dead = True, entries = ["app.main", "app.alt"]),
+        ["--dead", "--entry", "app.main", "--entry", "app.alt", "app"],
+        "lint_args_dead_with_entries",
+    )
+    _assert_eq(
+        lint_args("app", fix = True, dead = True, entries = ["app.main"]),
+        ["--fix", "--dead", "--entry", "app.main", "app"],
+        "lint_args_fix_dead_with_entries",
     )
 
 def _test_package():

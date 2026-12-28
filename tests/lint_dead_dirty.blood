@@ -1,0 +1,9 @@
+namespace lint_dead_dirty
+
+fn unused_helper() -> i32 {
+    42
+}
+
+pub fn entry() -> i32 {
+    1
+}

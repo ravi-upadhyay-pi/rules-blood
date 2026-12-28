@@ -63,6 +63,26 @@ def cpu_env(cpu):
     """Returns the environment that makes `blood build` compile for `cpu` (empty for its default)."""
     return {"BLOOD_CPU": cpu} if cpu else {}
 
+def lint_args(pkg_name, fix = False, dead = False, entries = None):
+    """Constructs `blood lint` arguments scoped strictly to `pkg_name`.
+
+    Passing `pkg_name` keeps `blood lint` from checking dependency packages in
+    the same staged workspace. `entries` names live roots for dead-code analysis
+    and is rejected unless `dead = True`.
+    """
+    entries = list(entries or [])
+    if entries and not dead:
+        fail("`entries` requires `dead = True`")
+    args = []
+    if fix:
+        args.append("--fix")
+    if dead:
+        args.append("--dead")
+        for entry in entries:
+            args.extend(["--entry", entry])
+    args.append(pkg_name)
+    return args
+
 def runner_args(blood_path, sysroot_path, spec_path, mode, out_path = "", extra_args = None):
     """Constructs the argument vector passed to `tools/runner.sh`."""
     args = [blood_path, sysroot_path, spec_path, mode, out_path]

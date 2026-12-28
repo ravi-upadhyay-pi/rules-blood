@@ -17,6 +17,7 @@ load(
     "effective_allow_ffi",
     "is_native_executable",
     "is_wasm_target",
+    "lint_args",
     "manifest_entry",
     "runner_args",
     "wasm_ld_flags",
@@ -76,17 +77,25 @@ def _collect_packages(ctx, self_pkg):
 def _toolchain(ctx):
     return ctx.attrs._blood_toolchain[BloodToolchainInfo]
 
-def _runner_command(ctx, packages, mode, out = "", grants = [], extra_args = None):
-    """Stages `packages` and returns the command that runs `blood <mode>` on them."""
+def _stage_workspace(ctx, packages, grants = []):
+    """Writes `workspace.blood` and `stage.tsv` for `packages` and returns `stage.tsv`.
+
+    `with_inputs = True` attaches all referenced source and manifest artifacts to
+    `stage.tsv` so Buck2 materializes them whenever the spec file is used.
+    """
     ws_file = ctx.actions.write(
         "_{}/workspace.blood".format(ctx.label.name),
         render_workspace_blood([p.pkg_name for p in packages], grants),
     )
-    spec_file = ctx.actions.write(
+    return ctx.actions.write(
         "_{}/stage.tsv".format(ctx.label.name),
         [cmd_args(file, "\t", path, delimiter = "") for path, file in stage_files(ws_file, packages).items()],
         with_inputs = True,
     )
+
+def _runner_command(ctx, packages, mode, out = "", grants = [], extra_args = None):
+    """Stages `packages` and returns the command that runs `blood <mode>` on them."""
+    spec_file = _stage_workspace(ctx, packages, grants = grants)
     toolchain = _toolchain(ctx)
     return cmd_args(
         "/bin/sh",
@@ -235,12 +244,20 @@ blood_test = rule(
 )
 
 def _blood_lint_impl(ctx):
+    """Builds a Buck2 test target that runs `blood lint` on this package's `srcs` only."""
     pkg_name = ctx.attrs.package_name or ctx.label.name
     self_pkg = _make_self_package(ctx, pkg_name, entry = "")
     packages, _ = _collect_packages(ctx, self_pkg)
 
-    cmd = _runner_command(ctx, packages, "lint")
+    cmd = _runner_command(
+        ctx,
+        packages,
+        "lint",
+        grants = ctx.attrs.grants,
+        extra_args = lint_args(pkg_name, dead = ctx.attrs.dead, entries = ctx.attrs.entries),
+    )
     return [
+        # ExternalRunnerTestInfo registers this target with `buck2 test`; DefaultInfo is empty because linting produces no build artifact.
         DefaultInfo(),
         ExternalRunnerTestInfo(
             type = "blood",
@@ -250,7 +267,91 @@ def _blood_lint_impl(ctx):
         ),
     ]
 
+# Test rule that runs `blood lint` scoped to this target's `srcs` (with optional dead-code checking).
 blood_lint = rule(
     impl = _blood_lint_impl,
-    attrs = _common_attrs(),
+    attrs = dict(_common_attrs(), **{
+        "dead": attrs.bool(default = False),
+        "entries": attrs.list(attrs.string(), default = []),
+        "grants": attrs.list(attrs.string(), default = []),
+    }),
+)
+
+def _shell_quote(value):
+    return "'" + value.replace("'", "'\\''") + "'"
+
+def _quote_cmd_part(arg):
+    # Literal strings can be single-quoted directly, while Buck2 artifacts must stay wrapped in `cmd_args` so their paths expand at execution time.
+    if type(arg) == "string":
+        return _shell_quote(arg)
+    return cmd_args('"', arg, '"', delimiter = "")
+
+def _blood_lint_fix_impl(ctx):
+    """Builds a runnable target (`buck2 run`) that applies `blood lint --fix` back to editable `srcs`."""
+    pkg_name = ctx.attrs.package_name or ctx.label.name
+    self_pkg = _make_self_package(ctx, pkg_name, entry = "")
+    packages, _ = _collect_packages(ctx, self_pkg)
+
+    spec_file = _stage_workspace(ctx, packages, grants = ctx.attrs.grants)
+    # Record only editable source files belonging to `self_pkg` so writeback never touches dependencies or generated `package.blood` manifests.
+    writeback_file = ctx.actions.write(
+        "_{}/writeback.tsv".format(ctx.label.name),
+        [
+            cmd_args(src, "\t", "{}/{}".format(pkg_name, rel), delimiter = "")
+            for src, rel in self_pkg.srcs
+            if src.is_source
+        ],
+    )
+
+    toolchain = _toolchain(ctx)
+    args = runner_args(
+        toolchain.blood,
+        toolchain.sysroot,
+        spec_file,
+        "lint-fix",
+        writeback_file,
+        extra_args = lint_args(pkg_name, fix = True),
+    )
+    exec_line = cmd_args(
+        "exec /bin/sh",
+        [_quote_cmd_part(arg) for arg in [ctx.attrs._runner] + args],
+        '"$@"',
+        delimiter = " ",
+        hidden = toolchain.std_store,
+    )
+    env_lines = [
+        "export {}={}".format(k, _shell_quote(v))
+        for k, v in toolchain.env.items()
+    ]
+    # `buck2 run` does not guarantee CWD is the project root, so walk upward from the launcher until the root containing `stage.tsv` is found, then forward caller flags (e.g. `--dry-run`) via `"$@"`.
+    script_parts = [
+        "#!/bin/sh",
+        "set -eu",
+        cmd_args('_spec="', spec_file, '"', delimiter = ""),
+        '_dir=$(CDPATH= cd "$(dirname "$0")" && pwd)',
+        'while [ "$_dir" != "/" ] && [ ! -f "$_dir/$_spec" ]; do _dir=$(dirname "$_dir"); done',
+        'if [ ! -f "$_dir/$_spec" ]; then',
+        '  printf "rules_blood: could not locate project root for %s\\n" "$_spec" >&2',
+        "  exit 1",
+        "fi",
+        'CDPATH= cd "$_dir"',
+    ] + env_lines + [exec_line, ""]
+    launcher = ctx.actions.write(
+        "_{}/lint_fix.sh".format(ctx.label.name),
+        cmd_args(script_parts, delimiter = "\n"),
+        is_executable = True,
+        with_inputs = True,
+    )
+    return [
+        # RunInfo makes the target executable with `buck2 run` and `$(exe ...)`; DefaultInfo exposes the generated launcher script.
+        DefaultInfo(default_outputs = [launcher]),
+        RunInfo(args = cmd_args(launcher)),
+    ]
+
+# Runnable rule (`buck2 run`) that runs `blood lint --fix` on this package and writes edits back to `srcs`.
+blood_lint_fix = rule(
+    impl = _blood_lint_fix_impl,
+    attrs = dict(_common_attrs(), **{
+        "grants": attrs.list(attrs.string(), default = []),
+    }),
 )

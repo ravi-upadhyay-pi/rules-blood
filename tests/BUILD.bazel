@@ -1,4 +1,4 @@
-load("//blood:defs.bzl", "blood_binary", "blood_library", "blood_test", "blood_wasm", "blood_wasm_dev_server")
+load("//blood:defs.bzl", "blood_binary", "blood_library", "blood_lint", "blood_lint_fix", "blood_test", "blood_wasm", "blood_wasm_dev_server")
 load(":py_test_rule.bzl", "py_script_test")
 load(":starlark_core_test.bzl", "check_starlark_core")
 
@@ -21,6 +21,76 @@ blood_test(
     size = "small",
     package_name = "smoke_test",
     srcs = ["smoke.blood"],
+)
+
+blood_lint(
+    name = "smoke_lint",
+    size = "small",
+    package_name = "smoke",
+    srcs = ["smoke.blood"],
+)
+
+blood_library(
+    name = "lint_dirty_dep",
+    srcs = ["lint_dirty_dep.blood"],
+)
+
+blood_lint(
+    name = "lint_scoped_clean",
+    size = "small",
+    srcs = ["lint_scoped_clean.blood"],
+    deps = [":lint_dirty_dep"],
+)
+
+blood_lint(
+    name = "lint_dead_clean",
+    size = "small",
+    dead = True,
+    entries = ["lint_dead_clean.entry"],
+    srcs = ["lint_dead_clean.blood"],
+)
+
+blood_lint(
+    name = "lint_dead_dirty",
+    size = "small",
+    dead = True,
+    entries = ["lint_dead_dirty.entry"],
+    srcs = ["lint_dead_dirty.blood"],
+    tags = ["manual"],
+)
+
+blood_lint_fix(
+    name = "lint_dirty_fix",
+    package_name = "lint_fix_fixture",
+    srcs = ["lint_fix_fixture.blood"],
+    deps = [":lint_dirty_dep"],
+)
+
+py_script_test(
+    name = "lint_dead_dirty_test",
+    size = "small",
+    args = [
+        "--expect-dead",
+        "unused_helper",
+        "$(rootpath :lint_dead_dirty)",
+    ],
+    data = [":lint_dead_dirty"],
+    main = "lint_test.py",
+)
+
+py_script_test(
+    name = "lint_fix_test",
+    size = "small",
+    args = [
+        "--fix",
+        "$(rootpath :lint_dirty_fix)",
+    ],
+    data = [
+        ":lint_dirty_fix",
+        "lint_dirty_dep.blood",
+        "lint_fix_fixture.blood",
+    ],
+    main = "lint_test.py",
 )
 
 blood_wasm(

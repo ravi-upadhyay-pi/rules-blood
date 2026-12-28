@@ -1,4 +1,5 @@
-load("//buck2:defs.bzl", "blood_binary", "blood_library", "blood_lint", "blood_test", "blood_wasm")
+load("//buck2:defs.bzl", "blood_binary", "blood_library", "blood_lint", "blood_lint_fix", "blood_test", "blood_wasm")
+load(":lint_test_rules.bzl", "blood_lint_expect_fail")
 load(":run_test.bzl", "run_test")
 load(":starlark_core_test.bzl", "check_starlark_core")
 
@@ -28,6 +29,57 @@ blood_test(
 blood_lint(
     name = "smoke_lint",
     srcs = ["smoke.blood"],
+)
+
+# Lint scoping: `lint_scoped_clean` depends on `lint_dirty_dep` and must pass without linting its dependency.
+blood_library(
+    name = "lint_dirty_dep",
+    srcs = ["lint_dirty_dep.blood"],
+)
+
+blood_lint(
+    name = "lint_scoped_clean",
+    srcs = ["lint_scoped_clean.blood"],
+    deps = [":lint_dirty_dep"],
+)
+
+# Dead-code analysis: pass when all definitions are reachable from `entries`, fail when `unused_helper` is unreachable.
+blood_lint(
+    name = "lint_dead_clean",
+    dead = True,
+    entries = ["lint_dead_clean.entry"],
+    srcs = ["lint_dead_clean.blood"],
+)
+
+blood_lint_expect_fail(
+    name = "lint_dead_dirty_test",
+    entries = ["lint_dead_dirty.entry"],
+    expected_symbol = "unused_helper",
+    package_name = "lint_dead_dirty",
+    srcs = ["lint_dead_dirty.blood"],
+)
+
+# Runnable autofix target and end-to-end test verifying `--dry-run` and scoped writeback.
+blood_lint_fix(
+    name = "lint_dirty_fix",
+    package_name = "lint_fix_fixture",
+    srcs = ["lint_fix_fixture.blood"],
+    deps = [":lint_dirty_dep"],
+)
+
+export_file(
+    name = "lint_test_script",
+    src = "lint_test.py",
+)
+
+run_test(
+    name = "lint_fix_test",
+    command = [
+        "python3",
+        "$(location :lint_test_script)",
+        "--fix",
+        "$(exe :lint_dirty_fix)",
+    ],
 )
 
 blood_wasm(
