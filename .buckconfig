@@ -1,0 +1,28 @@
+# Used when this repository is checked out on its own. A larger workspace uses its own `.buckconfig`.
+[cells]
+rules_blood = .
+prelude = prelude
+# Satisfy the bundled prelude's `toolchains` cell lookup during standalone builds.
+# Declared in `[cells]` rather than `[cell_aliases]` because cell-local aliases are
+# honored even when `rules_blood` is included as an external cell, which would shadow
+# a downstream workspace's `toolchains//` target when overriding `[blood] toolchain`.
+toolchains = none
+none = none
+
+[external_cells]
+prelude = bundled
+
+# The Buck2 prelude refers to these names.
+[cell_aliases]
+config = prelude
+ovr_config = prelude
+fbcode = none
+fbsource = none
+fbcode_macros = none
+buck = none
+
+[parser]
+target_platform_detector_spec = target:rules_blood//...->prelude//platforms:default
+
+[build]
+execution_platforms = prelude//platforms:default
