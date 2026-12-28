@@ -1,0 +1,481 @@
+namespace blood_runner
+
+// Stages a Blood workspace with real (non-symlink) files, isolates Blood's cache
+// and store environment variables, validates configured C/WASM tools, and runs a
+// Blood subcommand.
+//
+// Usage:
+//   blood-runner <blood_bin> <sysroot_k2> <stage_spec> <mode> <out_or_stamp> [--package-dir <rel>] [--cc <path>] [-- <extra_args...>]
+//
+// <stage_spec> lines have the form: <src_path>\t<dst_rel_path>
+// <mode> is one of: check | build | test | lint | lint-fix
+
+const EXEC_MODE_MASK: u16 = 0x49
+const DIR_MODE_PRIVATE: u32 = 0x1c0
+const MAX_TEMP_ATTEMPTS: u64 = 1000
+
+const MISSING_WASM_LD_HINT: str = """
+rules_blood: WebAssembly targets need `wasm-ld`, and none was configured or found on PATH.
+Configure a hermetic linker target in Buck2 (.buckconfig):
+  [blood]
+  wasm_ld = third_party//zig:wasm_ld
+Or pass an explicit linker path:
+  Buck2 (.buckconfig.local):
+    [blood]
+    wasm_ld = /path/to/wasm-ld
+  Environment / Bazel:
+    BLOOD_WASM_LD=/path/to/wasm-ld
+    bazel build --action_env=BLOOD_WASM_LD=/path/to/wasm-ld ...
+"""
+
+/// Parsed invocation of `blood-runner`, including optional runner flags and trailing subcommand args.
+pub struct RunnerRequest {
+    pub blood_bin: str
+    pub sysroot_k2: str
+    pub stage_spec: str
+    pub mode: str
+    pub out_path: str
+    pub package_dir: Option<str>
+    pub cc: Option<str>
+    pub extra_args: Vec<str>
+}
+
+/// Parses positional arguments, optional runner flags (`--package-dir`, `--cc`), and trailing Blood subcommand args.
+pub fn parse_request(args: [str]) -> Option<RunnerRequest> {
+    if args.len() < 5 { return .None }
+    let idx: u64 = 5
+    let package_dir: Option<str> = .None
+    let cc: Option<str> = .None
+    while idx < args.len() {
+        let arg = args[idx]
+        if arg == "--" {
+            idx += 1
+            break
+        } else if arg == "--package-dir" {
+            if idx + 1 >= args.len() { return .None }
+            package_dir = .Some(args[idx + 1].clone())
+            idx += 2
+        } else if arg.starts_with("--package-dir=") {
+            package_dir = .Some(arg[14..arg.len()].clone())
+            idx += 1
+        } else if arg == "--cc" {
+            if idx + 1 >= args.len() { return .None }
+            cc = .Some(args[idx + 1].clone())
+            idx += 2
+        } else if arg.starts_with("--cc=") {
+            cc = .Some(arg[5..arg.len()].clone())
+            idx += 1
+        } else {
+            break
+        }
+    }
+    let extra: Vec<str> = []
+    for i in idx..args.len() {
+        extra.push(args[i].clone())
+    }
+    .Some(RunnerRequest {
+        blood_bin: args[0].clone(),
+        sysroot_k2: args[1].clone(),
+        stage_spec: args[2].clone(),
+        mode: args[3].clone(),
+        out_path: args[4].clone(),
+        package_dir: move package_dir,
+        cc: move cc,
+        extra_args: extra,
+    })
+}
+
+/// Computes `BLOOD_PACKAGE_ROOT` from the workspace root (`BUILD_WORKSPACE_DIRECTORY` or `cwd`) and package dir.
+pub fn resolve_package_root(cwd: str, workspace_dir: Option<str>, package_dir: str) -> str {
+    let base = if workspace_dir is .Some(ws_root) {
+        ws_root.clone()
+    } else {
+        cwd.clone()
+    }
+    if package_dir.is_empty() || package_dir == "." {
+        base
+    } else {
+        std.path.join(base, package_dir)
+    }
+}
+
+pub fn abs_path(cwd: str, path: str) -> str {
+    if std.path.is_abs(path) {
+        path.clone()
+    } else {
+        std.path.join(cwd, path)
+    }
+}
+
+pub fn parent_dir_or_dot(path: str) -> str {
+    let p = std.path.parent(path) ?? "."
+    if p.is_empty() { "." } else { p }
+}
+
+/// Splits a `<src_path>\t<dst_rel_path>` staging or writeback TSV line, stripping any trailing `\r`.
+/// Returns `.None` for blank lines, lines missing a tab, or entries with an empty side.
+pub fn parse_tsv_line(line: str) -> Option<(str, str)> {
+    let tab = line.find("\t") catch { NotFound { .. } => return .None }
+    let src = line[0..tab].clone()
+    let rel_end: u64 = if line.ends_with("\r") { line.len() - 1 } else { line.len() }
+    if tab + 1 >= rel_end { return .None }
+    let rel = line[(tab + 1)..rel_end].clone()
+    if src.is_empty() || rel.is_empty() { return .None }
+    .Some((src, rel))
+}
+
+/// Returns `true` when the invocation is a `build` targeting a `wasm32` triple that requires `wasm-ld`.
+pub fn needs_wasm_ld(mode: str, extra_args: [str]) -> bool {
+    if mode != "build" { return false }
+    for i in 0..extra_args.len() {
+        let arg = extra_args[i]
+        if arg.starts_with("--target=wasm32") { return true }
+        if arg == "--target" && i + 1 < extra_args.len() && extra_args[i + 1].starts_with("wasm32") {
+            return true
+        }
+    }
+    false
+}
+
+pub fn has_flag(args: [str], flag: str) -> bool {
+    for arg in args {
+        if arg == flag { return true }
+    }
+    false
+}
+
+pub fn exit_code_of(exit: std.sys.Exit) -> u8 {
+    match exit {
+        .Code(code) => code
+        .Signal(sig) => if sig < 128 { 128 + sig } else { 255 }
+        .Unknown => 1
+    }
+}
+
+priv fn str_to_bytes(s: str) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.with_capacity(s.len())
+    b.push_str(s)
+    b
+}
+
+priv fn stat_follow_opt(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } {
+    let st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch {
+        std.sys.IoError { .. } => return .None
+    }
+    .Some(st)
+}
+
+priv fn path_is_file(path: str) -> bool needs { std.sys.Fs } {
+    if stat_follow_opt(path) is .Some(st) {
+        st.kind is .File
+    } else {
+        false
+    }
+}
+
+/// Resolves a tool path or command name to an executable file without probing host directories.
+/// Values containing `/` are resolved relative to `cwd` and verified executable; bare names are looked up on `PATH`.
+pub fn resolve_executable(cwd: str, raw: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    if raw.contains("/") {
+        let resolved = abs_path(cwd, raw)
+        let .Some(st) = stat_follow_opt(resolved) else { return .None }
+        if st.kind is .File && (st.mode & EXEC_MODE_MASK) != 0 {
+            return .Some(resolved)
+        }
+        return .None
+    }
+    std.sys.which(raw, .AllowScripts)
+}
+
+/// Resolves the base directory for relative paths in `stage.tsv`, `writeback.tsv`, and `BLOOD_PACKAGE_ROOT`.
+/// Locates the Buck2 project root when `buck2 run` invokes the runner from a nested subdirectory.
+pub fn resolve_base_dir(cwd: str, stage_spec: str) -> str needs { std.sys.Fs } {
+    let spec_abs = abs_path(cwd, stage_spec)
+    if !std.path.is_abs(stage_spec) && !path_is_file(spec_abs) {
+        let dir = cwd.clone()
+        while true {
+            if path_is_file(std.path.join(dir, stage_spec)) {
+                return dir
+            }
+            let parent = std.path.parent(dir) catch { NotFound { .. } => break }
+            if parent.is_empty() || parent == dir { break }
+            dir = parent
+        }
+    }
+    let idx = spec_abs.find("/buck-out/") catch { NotFound { .. } => return cwd.clone() }
+    if idx > 0 {
+        let root = spec_abs[0..idx].clone()
+        if path_is_file(std.path.join(root, ".buckroot")) || path_is_file(std.path.join(root, ".buckconfig")) {
+            return root
+        }
+    }
+    cwd.clone()
+}
+
+priv fn write_file_in_place(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Truncate)?
+    let write_res = try std.sys.Fs.write_all(fd, bytes)
+    let close_res = try std.sys.Fs.close(move fd)
+    write_res?
+    close_res?
+}
+
+/// Copies a single file to `dst` after resolving symlinks so the staged copy is a regular writable file.
+pub fn copy_file_deref(src: str, dst: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let resolved = std.sys.Fs.resolve(src)?
+    let bytes = std.sys.Fs.read(resolved)?
+    write_file_in_place(dst, bytes)?
+}
+
+/// Recursively copies `src_dir` into `dst_dir`, dereferencing both directory and file symlinks.
+pub fn copy_dir_deref(src_dir: str, dst_dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let resolved_dir = std.sys.Fs.resolve(src_dir)?
+    std.sys.Fs.make_dir_all(dst_dir)?
+    let entries = std.sys.Fs.list(resolved_dir)?
+    for entry in entries {
+        let child_src = std.path.join(resolved_dir, entry.name)
+        let child_dst = std.path.join(dst_dir, entry.name)
+        let st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(child_src))?
+        if st.kind is .Dir {
+            copy_dir_deref(child_src, child_dst)?
+        } else {
+            copy_file_deref(child_src, child_dst)?
+        }
+    }
+}
+
+/// Reads the TSV staging manifest at `spec_abs` and materializes all files and directories under `ws`.
+/// Directory entries copy their contents directly into the destination entry's parent directory.
+pub fn stage_workspace(cwd: str, spec_abs: str, ws: str) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let spec_text = std.sys.Fs.read_text(spec_abs)?
+    for line in spec_text.lines() {
+        let .Some(pair) = parse_tsv_line(line) else { continue }
+        let src_path = abs_path(cwd, pair.0)
+        let dst_path = std.path.join(ws, pair.1)
+        let dst_parent = parent_dir_or_dot(dst_path)
+        std.sys.Fs.make_dir_all(dst_parent)?
+        let st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(src_path))?
+        // A directory adds its contents to the package root.
+        if st.kind is .Dir {
+            copy_dir_deref(src_path, dst_parent)?
+        } else {
+            copy_file_deref(src_path, dst_path)?
+        }
+    }
+}
+
+/// Copies modified source files listed in `writeback_abs` from the staged workspace `ws` back into the workspace tree.
+/// Skips byte-identical files and overwrites changed files in place to preserve permissions, inodes, and unchanged mtimes.
+pub fn apply_writeback(cwd: str, ws: str, writeback_abs: str) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let ws_override = std.sys.Env.var_non_empty("BUILD_WORKSPACE_DIRECTORY")
+    let text = std.sys.Fs.read_text(writeback_abs)?
+    for line in text.lines() {
+        let .Some(pair) = parse_tsv_line(line) else { continue }
+        let src = pair.0
+        let staged = std.path.join(ws, pair.1)
+        if !path_is_file(staged) { continue }
+        let dest = if std.path.is_abs(src) {
+            src
+        } else if ws_override is .Some(ws_root) {
+            std.path.join(ws_root, src)
+        } else {
+            std.path.join(cwd, src)
+        }
+        let staged_bytes = std.sys.Fs.read(staged)?
+        // Skip byte-identical files so unchanged sources keep their existing mtimes.
+        if stat_follow_opt(dest) is .Some(_) {
+            let existing = std.sys.Fs.read(dest)?
+            if staged_bytes.view_of().eq(existing.view_of()) { continue }
+        }
+        std.sys.Fs.make_dir_all(parent_dir_or_dot(dest))?
+        // Overwrite contents in place to preserve existing file permissions and inodes.
+        write_file_in_place(dest, staged_bytes)?
+    }
+}
+
+priv fn create_temp_dir(prefix: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let base = std.sys.temp_dir()
+    std.sys.Fs.make_dir_all(base)?
+    let pid = std.sys.Process.pid()
+    for attempt in 0..MAX_TEMP_ATTEMPTS {
+        let candidate = std.path.join(base, "$prefix.$pid.$attempt")
+        let created = try std.sys.Fs.create_dir_mode(candidate, DIR_MODE_PRIVATE)
+        match created {
+            .Ok(_) => return candidate
+            .Err(err) => {
+                if err.kind is .Exists { continue }
+                fail err
+            }
+        }
+    }
+    fail std.sys.io(.Exists, base)
+}
+
+priv fn cleanup_dir(path: str) needs { std.sys.Fs, std.sys.Stdio } {
+    std.sys.Fs.remove_tree(path) catch {
+        err => std.sys.Stdio.eprintln("rules_blood: warning: failed to remove $path: $err")
+    }
+}
+
+priv struct RunnerError {
+    code: u8
+    message: str
+}
+
+/// Stages a temporary isolated Blood workspace, resolves configured tools, and executes the requested Blood subcommand.
+priv fn run_runner(req: RunnerRequest) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, RunnerError } {
+    if req.mode != "check" && req.mode != "build" && req.mode != "test" && req.mode != "lint" && req.mode != "lint-fix" {
+        fail RunnerError { code: 2, message: "rules_blood: unknown mode ${req.mode}" }
+    }
+    let base_dir = resolve_base_dir(std.sys.Fs.resolve(".")?, req.stage_spec)
+    let blood_abs = abs_path(base_dir, req.blood_bin)
+    let std_store_abs = parent_dir_or_dot(abs_path(base_dir, req.sysroot_k2))
+    let spec_abs = abs_path(base_dir, req.stage_spec)
+    let resolved_cc = resolve_cc(base_dir, req.cc)?
+    let resolved_wasm_ld = resolve_wasm_ld(base_dir, req.mode, req.extra_args)?
+    let work_root = create_temp_dir("rules_blood")?
+    defer cleanup_dir(work_root)
+    let ws = std.path.join(work_root, "ws")
+    std.sys.Fs.make_dir_all(ws)?
+    stage_workspace(base_dir, spec_abs, ws)?
+    let env = build_runner_env(req, base_dir, work_root, std_store_abs, resolved_cc, resolved_wasm_ld)?
+    exec_mode(req, base_dir, blood_abs, ws, move env)?
+}
+
+/// Resolves the C compiler from `--cc` or `BLOOD_CC`, failing if set to a non-executable path.
+priv fn resolve_cc(base_dir: str, flag_cc: Option<str>) -> Option<str> needs { std.sys.Env, std.sys.Fs } fails { RunnerError } {
+    let raw_cc_opt: Option<str> = if flag_cc is .Some(cc) {
+        .Some(cc.clone())
+    } else {
+        std.sys.Env.var_non_empty("BLOOD_CC")
+    }
+    let .Some(raw_cc) = raw_cc_opt else { return .None }
+    let .Some(cc_path) = resolve_executable(base_dir, raw_cc) else {
+        fail RunnerError { code: 1, message: "rules_blood: BLOOD_CC=$raw_cc is not an executable file. Fix or remove that setting." }
+    }
+    .Some(cc_path)
+}
+
+/// Resolves `wasm-ld` from `BLOOD_WASM_LD` or `PATH` when building a `wasm32` target.
+priv fn resolve_wasm_ld(base_dir: str, mode: str, extra_args: [str]) -> Option<str> needs { std.sys.Env, std.sys.Fs } fails { RunnerError } {
+    if !needs_wasm_ld(mode, extra_args) { return .None }
+    if std.sys.Env.var_non_empty("BLOOD_WASM_LD") is .Some(raw_ld) {
+        let .Some(ld_path) = resolve_executable(base_dir, raw_ld) else {
+            fail RunnerError { code: 1, message: "rules_blood: BLOOD_WASM_LD=$raw_ld is not an executable file. Fix or remove that setting." }
+        }
+        return .Some(ld_path)
+    }
+    if std.sys.which("wasm-ld", .AllowScripts) is .Some(found_ld) {
+        return .Some(found_ld)
+    }
+    fail RunnerError { code: 1, message: MISSING_WASM_LD_HINT.trim().clone() }
+}
+
+/// Prepares isolated cache directories and builds the environment snapshot for the child Blood process.
+priv fn build_runner_env(
+    req: RunnerRequest,
+    base_dir: str,
+    work_root: str,
+    std_store_abs: str,
+    resolved_cc: Option<str>,
+    resolved_wasm_ld: Option<str>,
+) -> std.sys.EnvMap needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let db_dir = std.path.join(work_root, "db")
+    let cache_dir = std.path.join(work_root, "cache")
+    let obj_cache = std.path.join(cache_dir, "objs")
+    let pkg_cache = std.path.join(cache_dir, "pkgs")
+    std.sys.Fs.make_dir_all(obj_cache)?
+    std.sys.Fs.make_dir_all(pkg_cache)?
+    let env = std.sys.Env.snapshot()
+        .set("BLOOD_DB", db_dir)?
+        .set("BLOOD_CACHE_DIR", cache_dir)?
+        .set("BLOOD_OBJ_CACHE", obj_cache)?
+        .set("BLOOD_PKG_CACHE", pkg_cache)?
+        .set("BLOOD_STD_STORE", std_store_abs)?
+        .set("BLOOD_TOOLCHAIN", "local")?
+        .set("BLOOD_TOOLCHAIN_AUTO", "0")?
+        .set("BLOOD_OFFLINE", "1")?
+        .set("BLOOD_CALLS", "off")?
+    let env = if resolved_cc is .Some(cc) { env.set("BLOOD_CC", cc)? } else { env }
+    let env = if resolved_wasm_ld is .Some(ld) { env.set("BLOOD_WASM_LD", ld)? } else { env }
+    if req.mode != "test" { return env }
+    let pkg_dir = if req.package_dir is .Some(dir) {
+        dir.clone()
+    } else {
+        std.sys.Env.var_non_empty("BLOOD_PACKAGE_DIR") ?? ""
+    }
+    let pkg_root = resolve_package_root(base_dir, std.sys.Env.var_non_empty("BUILD_WORKSPACE_DIRECTORY"), pkg_dir)
+    env.set("BLOOD_PACKAGE_ROOT", pkg_root)?
+}
+
+/// Runs the requested Blood subcommand inside `ws` and performs `check` stamp or `lint-fix` writeback post-steps.
+priv fn exec_mode(
+    req: RunnerRequest,
+    base_dir: str,
+    blood_abs: str,
+    ws: str,
+    move env: std.sys.EnvMap,
+) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed } {
+    let subcmd = if req.mode == "lint-fix" { "lint" } else { req.mode.clone() }
+    let argv: Vec<std.bytes.Bytes> = []
+    argv.push(str_to_bytes(blood_abs))
+    argv.push(str_to_bytes(subcmd))
+    for arg in req.extra_args {
+        argv.push(str_to_bytes(arg))
+    }
+    if req.mode == "build" {
+        argv.push(str_to_bytes("-o"))
+        argv.push(str_to_bytes(abs_path(base_dir, req.out_path)))
+    }
+    let cmd = std.sys.RawCommand {
+        argv: move argv,
+        cwd: ws.clone(),
+        env: .Some(move env),
+    }
+    let opts = std.sys.SpawnOptions {
+        stdin: .Inherit,
+        stdout: .Inherit,
+        stderr: .Inherit,
+        own_group: false,
+        reset_sigpipe: true,
+    }
+    let rc = exit_code_of(std.sys.run_raw_inherit(cmd, opts)?)
+    if req.mode == "check" && rc == 0 && !req.out_path.is_empty() {
+        let stamp_abs = abs_path(base_dir, req.out_path)
+        std.sys.Fs.make_dir_all(parent_dir_or_dot(stamp_abs))?
+        write_file_in_place(stamp_abs, [])?
+    }
+    if req.mode == "lint-fix" && !has_flag(req.extra_args, "--dry-run") && !req.out_path.is_empty() {
+        let writeback_abs = abs_path(base_dir, req.out_path)
+        if path_is_file(writeback_abs) {
+            apply_writeback(base_dir, ws, writeback_abs)?
+        }
+    }
+    rc
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let .Some(req) = parse_request(args) else {
+            std.sys.Stdio.eprintln("usage: blood-runner <blood_bin> <sysroot_k2> <stage_spec> <mode> <out_or_stamp> [--package-dir <rel>] [--cc <path>] [-- <extra_args...>]")
+            return 2
+        }
+        try {
+            run_runner(req)?
+        } catch {
+            RunnerError { code, message } => {
+                std.sys.Stdio.eprintln(message)
+                code
+            }
+            std.sys.IoError { kind, path } => {
+                std.sys.Stdio.eprintln("rules_blood: io error ($kind) on $path")
+                1
+            }
+            std.Malformed { .. } => {
+                std.sys.Stdio.eprintln("rules_blood: invalid UTF-8 in staging or environment data")
+                1
+            }
+        }
+    }
+}

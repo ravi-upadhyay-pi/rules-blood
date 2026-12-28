@@ -1,0 +1,5 @@
+namespace lint_scoped_clean
+
+pub fn run(x: i32) -> i32 {
+    lint_dirty_dep.copy_val(x)
+}

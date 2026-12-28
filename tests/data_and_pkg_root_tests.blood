@@ -1,0 +1,15 @@
+namespace data_pkg_root_tests
+
+test "stages package-relative data and exports BLOOD_PACKAGE_ROOT" {
+    provide { std.sys.Host } {
+        let staged = std.sys.Fs.read_text("data/fixture.txt")?
+        assert staged == "hello from staged data\n"
+
+        let .Some(pkg_root) = std.sys.Env.var_non_empty("BLOOD_PACKAGE_ROOT") else {
+            assert false
+        }
+        assert pkg_root.ends_with("/tests")
+        let from_pkg_root = std.sys.Fs.read_text(std.path.join(pkg_root, "data/fixture.txt"))?
+        assert from_pkg_root == staged
+    }
+}
