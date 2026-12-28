@@ -1,1 +1,7 @@
 # Buck2 package for the Blood adapter rules (`//buck2:defs.bzl`, `//buck2:toolchain.bzl`).
+
+load(":toolchain.bzl", "blood_toolchain_download")
+
+# Default internal Blood toolchain (`@rules_blood//buck2:blood`), downloaded lazily for the host machine.
+# Downstream repos inherit this automatically unless they set `[blood] toolchain` in their root `.buckconfig`.
+blood_toolchain_download(name = "blood")

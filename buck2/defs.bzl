@@ -22,7 +22,7 @@ load(
     "runner_args",
     "wasm_ld_flags",
 )
-load(":toolchain.bzl", "BloodToolchainInfo")
+load(":toolchain.bzl", "BloodToolchainInfo", "blood_toolchain_dep")
 
 BloodPackageSet = transitive_set()
 
@@ -113,10 +113,8 @@ def _common_attrs():
         "ld_flags": attrs.list(attrs.string(), default = []),
         "package_name": attrs.string(default = ""),
         "srcs": attrs.list(attrs.source()),
-        "_blood_toolchain": attrs.toolchain_dep(
-            default = "toolchains//:blood",
-            providers = [BloodToolchainInfo],
-        ),
+        # Resolves to `@rules_blood//buck2:blood` by default, or the `[blood] toolchain` root config override.
+        "_blood_toolchain": blood_toolchain_dep(),
         "_runner": attrs.source(default = "//tools:runner.sh"),
     }
 

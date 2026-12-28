@@ -1,6 +1,6 @@
 """Buck2 test helper asserting that `blood_lint(dead = True)` fails on unreachable code."""
 
-load("//buck2:toolchain.bzl", "BloodToolchainInfo")
+load("//buck2:toolchain.bzl", "BloodToolchainInfo", "blood_toolchain_dep")
 load("//starlark:package.bzl", "render_package_blood", "render_workspace_blood", "stage_files")
 load("//starlark:targets.bzl", "lint_args", "runner_args")
 
@@ -61,10 +61,8 @@ blood_lint_expect_fail = rule(
         "expected_symbol": attrs.string(),
         "package_name": attrs.string(default = ""),
         "srcs": attrs.list(attrs.source()),
-        "_blood_toolchain": attrs.toolchain_dep(
-            default = "toolchains//:blood",
-            providers = [BloodToolchainInfo],
-        ),
+        # Uses the same internal default or `[blood] toolchain` override as the main Blood rules.
+        "_blood_toolchain": blood_toolchain_dep(),
         "_runner": attrs.source(default = "//tools:runner.sh"),
         "_script": attrs.source(default = "//tests:lint_test_script"),
     },

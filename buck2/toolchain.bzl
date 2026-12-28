@@ -51,6 +51,18 @@ blood_toolchain = rule(
     is_toolchain_rule = True,
 )
 
+def blood_toolchain_dep():
+    """Returns the Blood toolchain dependency attribute for Buck2 rules.
+
+    Defaults to this cell's internal `//buck2:blood` release toolchain so downstream
+    workspaces need no `toolchains/BUCK`. Set `[blood] toolchain = <cell>//<pkg>:<target>`
+    in the root `.buckconfig` to point at a custom or local `blood_toolchain`.
+    """
+    return attrs.toolchain_dep(
+        default = read_root_config("blood", "toolchain") or "//buck2:blood",
+        providers = [BloodToolchainInfo],
+    )
+
 def _host_platform():
     host = host_info()
     os = "linux" if host.os.is_linux else "macos" if host.os.is_macos else "unknown"

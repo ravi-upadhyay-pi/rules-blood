@@ -278,13 +278,14 @@ deps = [
 
 `blood_library`, `blood_binary`, `blood_test`, `blood_lint`, `blood_lint_fix`, and `blood_wasm` take the same attributes in Buck2. Load them from `@rules_blood//buck2:defs.bzl`.
 
-1. Run `buck2 init` if the project does not use Buck2 yet. It sets up the prelude and an execution platform.
-2. Add the rules to `.buckconfig`. The names `rules_blood` and `toolchains` are required:
+`rules_blood` provides its own default Blood toolchain (`@rules_blood//buck2:blood`), downloaded lazily for your machine, so no `toolchains/BUCK` file is needed.
+
+1. Run `buck2 init` if the project does not use Buck2 yet. It sets up the prelude and an execution platform. (If the project does not declare a `toolchains` cell for other languages, add `toolchains = none` under `[cell_aliases]` to satisfy the Buck2 prelude.)
+2. Add `rules_blood` to `.buckconfig`:
 
    ```ini
    [cells]
    rules_blood = rules_blood
-   toolchains = toolchains
 
    [external_cells]
    rules_blood = git
@@ -294,16 +295,7 @@ deps = [
    commit_hash = <commit>
    ```
 
-3. Declare the compiler, which defaults to the release for your machine:
-
-   ```starlark
-   # toolchains/BUCK
-   load("@rules_blood//buck2:toolchain.bzl", "blood_toolchain_download")
-
-   blood_toolchain_download(name = "blood")
-   ```
-
-4. To use Blood's first-party packages, declare them in a directory of your choice. Each becomes a target, such as `//third_party/blood:math`:
+3. To use Blood's first-party packages, declare them in a directory of your choice. Each becomes a target, such as `//third_party/blood:math`:
 
    ```starlark
    # third_party/blood/BUCK
@@ -311,6 +303,20 @@ deps = [
 
    blood_packages_download(name = "blood_packages")
    ```
+
+To override the default Blood toolchain (for example, to pin a different release or point at a local compiler), declare a `blood_toolchain_download` or `blood_toolchain` target and set `[blood] toolchain` to its cell-qualified label in the root `.buckconfig`:
+
+```starlark
+# toolchains/BUCK
+load("@rules_blood//buck2:toolchain.bzl", "blood_toolchain_download")
+
+blood_toolchain_download(name = "blood", version = "0.0.22")
+```
+
+```ini
+[blood]
+toolchain = toolchains//:blood
+```
 
 A `blood_wasm` target has one output, the `.wasm` file, so it can be used wherever a rule takes a source file. There is no Buck2 version of `blood_wasm_dev_server`.
 
