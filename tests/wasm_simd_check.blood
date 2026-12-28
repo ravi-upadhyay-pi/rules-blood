@@ -1,0 +1,179 @@
+/// Checks that one WebAssembly module uses SIMD and another does not.
+///
+/// Usage: wasm_simd_check <module with SIMD> <module without SIMD>
+namespace wasm_simd_check
+
+const HEADER_LENGTH: u64 = 8
+const CODE_SECTION: u8 = 10
+const V128: u8 = 0x7b
+const SIMD_PREFIX: u8 = 0xfd
+const MAX_NUMBER_LENGTH: u64 = 10
+
+pub struct MalformedModule { pub reason: str }
+
+/// A decoded value and the position after it.
+@derive(Copy)
+priv struct Decoded {
+    value: u64
+    end: u64
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 2 {
+            std.sys.Stdio.eprintln("usage: wasm_simd_check <module with SIMD> <module without SIMD>")
+            return 2
+        }
+        try {
+            // The first check shows that the second one can fail.
+            check(args[0], true)? + check(args[1], false)?
+        } catch {
+            MalformedModule { reason } => {
+                std.sys.Stdio.eprintln("malformed WebAssembly module: $reason")
+                1
+            }
+            std.sys.IoError { kind, path } => {
+                std.sys.Stdio.eprintln("cannot read $path: ${kind.message()}")
+                1
+            }
+        }
+    }
+}
+
+priv fn check(path: str, expected: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { MalformedModule, std.sys.IoError } {
+    if uses_simd(std.sys.Fs.read(path)?)? == expected { return 0 }
+    std.sys.Stdio.eprintln(if expected { "$path should use SIMD" } else { "$path should not use SIMD" })
+    1
+}
+
+/// Whether any function has a SIMD instruction or a `v128` local.
+pub fn uses_simd(module: [u8]) -> bool fails { MalformedModule } {
+    if module.len() < HEADER_LENGTH || !std.bytes.eq(module[0..4], std.bytes.of_str("\0asm")) {
+        fail MalformedModule { reason: "missing header" }
+    }
+    let position = HEADER_LENGTH
+    while position < module.len() {
+        let size = read_number(module, position + 1)?
+        let end = skip_bytes(module, size.end, size.value)?
+        if module[position] == CODE_SECTION { return code_uses_simd(module[size.end..end])? }
+        position = end
+    }
+    fail MalformedModule { reason: "no code section" }
+}
+
+priv fn code_uses_simd(code: [u8]) -> bool fails { MalformedModule } {
+    let function_count = read_number(code, 0)?
+    let position = function_count.end
+    for _ in 0..function_count.value {
+        let size = read_number(code, position)?
+        let end = skip_bytes(code, size.end, size.value)?
+        if function_uses_simd(code[size.end..end])? { return true }
+        position = end
+    }
+    false
+}
+
+priv fn function_uses_simd(body: [u8]) -> bool fails { MalformedModule } {
+    let local_groups = read_number(body, 0)?
+    let position = local_groups.end
+    for _ in 0..local_groups.value {
+        let local_type = read_byte(body, read_number(body, position)?.end)?
+        if local_type.value == V128.to_u64() { return true }
+        position = local_type.end
+    }
+    while position < body.len() {
+        if body[position] == SIMD_PREFIX { return true }
+        position = instruction_end(body, position)?
+    }
+    false
+}
+
+/// Returns the position after the instruction that begins at `start`, which must not use SIMD.
+priv fn instruction_end(body: [u8], start: u64) -> u64 fails { MalformedModule }
+requires start < body.len()
+ensures { end => end > start && end <= body.len() }
+{
+    let opcode = body[start]
+    let position = start + 1
+    let number_count = immediate_count(opcode)
+    match opcode {
+        // A `br_table` lists its labels and then the default. A typed `select` lists types.
+        0x0e | 0x1c => {
+            let list_length = read_number(body, position)?
+            position = skip_numbers(body, list_length.end, list_length.value)?
+        }
+        0x43 => position = skip_bytes(body, position, 4)?
+        0x44 => position = skip_bytes(body, position, 8)?
+        0xfc => {
+            let operation = read_number(body, position)?
+            position = operation.end
+            number_count = bulk_immediate_count(operation.value)
+        }
+        _ => {}
+    }
+    skip_numbers(body, position, number_count)?
+}
+
+/// How many numbers follow `opcode`, apart from the lists and constants that `instruction_end` skips itself.
+priv fn immediate_count(opcode: u8) -> u64 {
+    match opcode {
+        // Blocks, branches, direct calls, variables, memory size, integer constants, and references.
+        0x02 | 0x03 | 0x04 | 0x0c | 0x0d | 0x0e | 0x10 | 0x12 | 0x3f | 0x40 | 0x41 | 0x42 | 0xd0 | 0xd2 => 1
+        // Indirect calls.
+        0x11 | 0x13 => 2
+        _ => if opcode >= 0x20 && opcode <= 0x26 { 1 } else if opcode >= 0x28 && opcode <= 0x3e { 2 } else { 0 }
+    }
+}
+
+/// How many numbers follow an operation with the `0xfc` prefix.
+priv fn bulk_immediate_count(operation: u64) -> u64 {
+    match operation {
+        9 | 11 | 13 | 15 | 16 | 17 => 1
+        8 | 10 | 12 | 14 => 2
+        _ => 0
+    }
+}
+
+priv fn skip_numbers(bytes: [u8], start: u64, count: u64) -> u64 fails { MalformedModule }
+requires start <= bytes.len()
+ensures { end => end >= start && end <= bytes.len() }
+{
+    let position = start
+    for _ in 0..count {
+        position = read_number(bytes, position)?.end
+    }
+    position
+}
+
+priv fn skip_bytes(bytes: [u8], start: u64, count: u64) -> u64 fails { MalformedModule }
+requires start <= bytes.len()
+ensures { end => end >= start && end <= bytes.len() }
+{
+    if count > bytes.len() - start { fail MalformedModule { reason: "unexpected end" } }
+    start + count
+}
+
+priv fn read_byte(bytes: [u8], start: u64) -> Decoded fails { MalformedModule }
+requires start <= bytes.len()
+ensures { byte => byte.end == start + 1 && byte.end <= bytes.len() }
+{
+    if start == bytes.len() { fail MalformedModule { reason: "unexpected end" } }
+    Decoded { value: bytes[start].to_u64(), end: start + 1 }
+}
+
+/// Reads an LEB128 number. A signed one gives the bits of its two's complement form without sign extension.
+priv fn read_number(bytes: [u8], start: u64) -> Decoded fails { MalformedModule }
+requires start <= bytes.len()
+ensures { number => number.end > start && number.end <= bytes.len() }
+{
+    let value: u64 = 0
+    let position = start
+    for index in 0..MAX_NUMBER_LENGTH {
+        let byte = read_byte(bytes, position)?
+        value |= (byte.value & 0x7f) << (index * 7)
+        position = byte.end
+        if byte.value < 0x80 { return Decoded { value, end: position } }
+    }
+    fail MalformedModule { reason: "a number is too long" }
+}

@@ -189,3 +189,91 @@ blood_wasm(
     ffi_symbols = ["hello_answer"],
     deps = [":smoke"],
 )
+
+blood_wasm(
+    name = "counter_ui",
+    srcs = ["counter_ui.blood"],
+    ffi_symbols = ["counter_quads"],
+    deps = [
+        "//pkgs:ui",
+        "//pkgs:ui_web",
+    ],
+)
+
+blood_test(
+    name = "graphics_test",
+    srcs = ["graphics_tests.blood"],
+    deps = [
+        "//pkgs:color",
+        "//pkgs:materials",
+        "//pkgs:math",
+        "//pkgs:motion",
+        "//pkgs:noise",
+        "//pkgs:timeline",
+    ],
+)
+
+MEDIA_DEPS = [
+    "//pkgs:audio",
+    "//pkgs:audio_sfx",
+    "//pkgs:image",
+    "//pkgs:shader",
+    "//pkgs:svg",
+]
+
+blood_wasm(
+    name = "media_wasm",
+    # `audio` declares it, and a package must allow whatever its dependencies declare.
+    caps = ["Fs"],
+    srcs = ["media_wasm.blood"],
+    ffi_symbols = ["media_probe"],
+    deps = MEDIA_DEPS,
+)
+
+# The same module for browsers without SIMD.
+blood_wasm(
+    name = "media_wasm_no_simd",
+    cpu = "-mno-simd128",
+    package_name = "media_wasm",
+    caps = ["Fs"],
+    srcs = ["media_wasm.blood"],
+    ffi_symbols = ["media_probe"],
+    deps = MEDIA_DEPS,
+)
+
+blood_binary(
+    name = "wasm_simd_check",
+    caps = ["Env", "Fs", "Stdio"],
+    srcs = ["wasm_simd_check.blood"],
+)
+
+run_test(
+    name = "wasm_simd_test",
+    command = [
+        "$(exe :wasm_simd_check)",
+        "$(location :media_wasm)",
+        "$(location :media_wasm_no_simd)",
+    ],
+)
+
+blood_test(
+    name = "wasm_simd_unit_test",
+    caps = ["Env", "Fs", "Stdio"],
+    package_name = "wasm_simd_check",
+    srcs = [
+        "wasm_simd_check.blood",
+        "wasm_simd_check_tests.blood",
+    ],
+)
+
+blood_lint(
+    name = "wasm_simd_lint",
+    caps = ["Env", "Fs", "Stdio"],
+    dead = True,
+    entries = ["wasm_simd_check.main"],
+    package_name = "wasm_simd_check",
+    srcs = [
+        "wasm_simd_check.blood",
+        "wasm_simd_check_tests.blood",
+    ],
+)

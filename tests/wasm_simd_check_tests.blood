@@ -1,0 +1,105 @@
+namespace wasm_simd_check
+
+test "usesSimd_simdInstruction_returnsTrue" {
+    // Arrange: the function has no locals and one SIMD instruction.
+    let module = module_with_function([0, 0xfd, 0x0c, 0x0b])
+
+    // Act: scan the module.
+    let result = uses_simd(module)?
+
+    // Assert: the instruction counts.
+    assert result
+}
+
+test "usesSimd_v128Local_returnsTrue" {
+    // Arrange: the function has an `i32` local, two `v128` locals, and no instructions that use them.
+    let module = module_with_function([2, 1, 0x7f, 2, 0x7b, 0x0b])
+
+    // Act: scan the module.
+    let result = uses_simd(module)?
+
+    // Assert: the locals count.
+    assert result
+}
+
+test "usesSimd_simdByteInsideOperands_returnsFalse" {
+    // Arrange: 0xfd and 0x7b appear only inside the operands of other instructions.
+    let module = module_with_function([
+        0,
+        0x41, 0xfd, 0x01, // i32.const
+        0x42, 0xfd, 0xfd, 0xfd, 0xfd, 0xfd, 0xfd, 0xfd, 0xfd, 0xfd, 0x7f, // i64.const
+        0x43, 0xfd, 0xfd, 0xfd, 0xfd, // f32.const
+        0x44, 0xfd, 0xfd, 0xfd, 0xfd, 0xfd, 0xfd, 0xfd, 0xfd, // f64.const
+        0x0e, 1, 0xfd, 0x01, 0xfd, 0x02, // br_table with one label and the default
+        0x1c, 1, 0x7b, // select with one type
+        0x28, 2, 0xfd, 0x01, // i32.load
+        0xfc, 0x0a, 0xfd, 0x01, 0xfd, 0x01, // memory.copy
+        0x0b,
+    ])
+
+    // Act: scan the module.
+    let result = uses_simd(module)?
+
+    // Assert: no operand counts as an instruction.
+    assert !result
+}
+
+test "usesSimd_everyTruncatedModule_fails" {
+    // Arrange: the module is valid at its full length.
+    let module = module_with_function([1, 1, 0x7f, 0x41, 0xfd, 0x01, 0x0b])
+    assert !uses_simd(module)?
+
+    // Act: scan the module cut off at every position.
+    let accepted: u64 = 0
+    for length in 0..module.len() {
+        if (try uses_simd(module[0..length])) is .Ok(_) { accepted += 1 }
+    }
+
+    // Assert: a missing byte is always an error.
+    assert accepted == 0
+}
+
+test "usesSimd_anyChangedByte_neverTraps" {
+    // Arrange: the module has locals, a list, and constants.
+    let module = module_with_function([1, 1, 0x7f, 0x0e, 1, 0, 0, 0x44, 1, 2, 3, 4, 5, 6, 7, 8, 0xfc, 0x0a, 0, 0, 0x0b])
+
+    // Act: scan the module with every value in every position.
+    let accepted: u64 = 0
+    let rejected: u64 = 0
+    for position in 0..module.len() {
+        for value in 0..=255u8 {
+            let changed = module.clone()
+            changed[position] = value
+            if (try uses_simd(changed)) is .Ok(_) { accepted += 1 } else { rejected += 1 }
+        }
+    }
+
+    // Assert: the scans ended, both with a result and with an error.
+    assert accepted > 0
+    assert rejected > 0
+}
+
+test "usesSimd_overlongNumber_fails" {
+    // Arrange: the function's size has more bytes than any 64-bit number.
+    let module = module_with_code([1, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00])
+
+    // Act: scan the module.
+    let result = try uses_simd(module)
+
+    // Assert: the error says why.
+    let .Some(error) = result.err() else { assert false }
+    assert error.reason == "a number is too long"
+}
+
+/// A module with an empty section, which the scan skips, and one function. `body` lists its locals and instructions.
+fn module_with_function(body: [u8]) -> Vec<u8> {
+    let code: Vec<u8> = [1, body.len().to_u8()]
+    for byte in body { code.push(byte) }
+    module_with_code(code)
+}
+
+fn module_with_code(code: [u8]) -> Vec<u8> {
+    let module: Vec<u8> = [0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, 1, 0, 10, code.len().to_u8()]
+    for byte in code { module.push(byte) }
+    module
+}

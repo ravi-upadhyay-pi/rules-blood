@@ -1,0 +1,18 @@
+namespace media_wasm
+
+/// Returns a bit per package that produced a sensible result.
+@export("media_probe")
+pub fn media_probe(encoded: [u8]) -> u32 {
+    let bits = 0u32
+    if image.probe(encoded, image.Caps {}).is_none() { bits += 1 }
+    if shader.library_ids().len() > 0 { bits += 2 }
+    let drawn = try {
+        svg.render(std.bytes.of_str("<svg xmlns='http://www.w3.org/2000/svg'/>"), 8, 8)?.pixels.len()
+    } catch {
+        svg.Error.CanvasTooLarge { .. } | svg.Error.InvalidDimension | svg.Error.LimitExceeded => 0
+    }
+    if drawn > 0 { bits += 4 }
+    if audio.midi_to_hz(69.0) == 440.0 { bits += 8 }
+    if audio.sfx.harmonic_tick_hz(0) > 0.0 { bits += 16 }
+    bits
+}

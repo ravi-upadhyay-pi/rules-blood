@@ -1,4 +1,4 @@
-"""Pure-Starlark catalog of Blood's first-party UI, graphics, math, and media packages."""
+"""Pure-Starlark catalog of Blood's first-party systems, networking, UI, graphics, math, and media packages."""
 
 load(":toolchain.bzl", "DEFAULT_BLOOD_REPO")
 
@@ -24,15 +24,27 @@ FIRST_PARTY_PACKAGES = {
     "abi": _pkg("abi", nested = ["export_tests"]),
     "audio": _pkg("audio", caps = ["Fs"], nested = ["sfx", "tests"]),
     "audio_sfx": _pkg("audio/sfx", deps = ["audio"], caps = ["Fs"], package_name = "audio.sfx"),
+    "bsqlite": _pkg("bsqlite", caps = ["Clock", "Fs", "Stdio"], nested = ["cabi", "compat", "oracle"]),
     "color": _pkg("color"),
+    "http": _pkg(
+        "http",
+        deps = ["schedule", "tls", "tls_io"],
+        caps = ["Clock", "Fs", "Net", "Process", "Random", "Scheduler"],
+        nested = ["h3", "refusals", "tls"],
+    ),
     "image": _pkg("image", nested = ["cabi", "fixtures"]),
+    "lz4": _pkg("lz4"),
     "materials": _pkg("materials", deps = ["noise"]),
     "math": _pkg("math", nested = ["tex"]),
     "motion": _pkg("motion"),
     "noise": _pkg("noise"),
+    "proto": _pkg("proto", nested = ["gen"]),
+    "schedule": _pkg("schedule", caps = ["Clock"]),
     "shader": _pkg("shader", deps = ["color"]),
     "svg": _pkg("svg", deps = ["color", "xml"]),
     "timeline": _pkg("timeline"),
+    "tls": _pkg("tls", caps = ["Fs"], nested = ["io"]),
+    "tls_io": _pkg("tls/io", deps = ["tls"], caps = ["Fs", "Net"], package_name = "tls.io"),
     "ui": _pkg(
         "ui",
         deps = ["abi", "ui_authority", "ui_doc", "ui_handoff", "ui_render_plan", "ui_tokens"],
