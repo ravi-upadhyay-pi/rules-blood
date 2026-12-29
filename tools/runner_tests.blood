@@ -1,0 +1,158 @@
+namespace blood_runner
+
+test "parse_request splits positional args and optional double dash" {
+    let raw = ["blood", "sysroot.k2", "stage.tsv", "build", "app.wasm", "--", "app", "--release"]
+    let .Some(req) = parse_request(raw) else { assert false }
+    assert req.blood_bin == "blood"
+    assert req.sysroot_k2 == "sysroot.k2"
+    assert req.stage_spec == "stage.tsv"
+    assert req.mode == "build"
+    assert req.out_path == "app.wasm"
+    assert req.package_dir is .None
+    assert req.extra_args.len() == 2
+    assert req.extra_args[0] == "app"
+    assert req.extra_args[1] == "--release"
+
+    let no_dash = ["blood", "sysroot.k2", "stage.tsv", "lint", "", "app"]
+    let .Some(req2) = parse_request(no_dash) else { assert false }
+    assert req2.package_dir is .None
+    assert req2.extra_args.len() == 1
+    assert req2.extra_args[0] == "app"
+
+    let with_pkg = ["blood", "sysroot.k2", "stage.tsv", "test", "", "--package-dir", "sub/pkg", "--", "-k", "foo"]
+    let .Some(req3) = parse_request(with_pkg) else { assert false }
+    assert req3.package_dir == .Some("sub/pkg")
+    assert req3.extra_args.len() == 2
+    assert req3.extra_args[0] == "-k"
+    assert req3.extra_args[1] == "foo"
+
+    let with_root_pkg = ["blood", "sysroot.k2", "stage.tsv", "test", "", "--package-dir", ""]
+    let .Some(req4) = parse_request(with_root_pkg) else { assert false }
+    assert req4.package_dir == .Some("")
+    assert req4.extra_args.len() == 0
+
+    let with_eq_pkg = ["blood", "sysroot.k2", "stage.tsv", "test", "", "--package-dir=cli", "--cc", "/usr/bin/clang"]
+    let .Some(req5) = parse_request(with_eq_pkg) else { assert false }
+    assert req5.package_dir == .Some("cli")
+    assert req5.cc == .Some("/usr/bin/clang")
+
+    let with_eq_cc = ["blood", "sysroot.k2", "stage.tsv", "test", "", "--cc=/opt/clang"]
+    let .Some(req6) = parse_request(with_eq_cc) else { assert false }
+    assert req6.cc == .Some("/opt/clang")
+
+    assert parse_request(["blood", "sysroot.k2", "stage.tsv", "test", "", "--package-dir"]) is .None
+    assert parse_request(["blood", "sysroot.k2", "stage.tsv", "test", "", "--cc"]) is .None
+    assert parse_request(["too", "short"]) is .None
+}
+
+test "resolve_base_dir locates Buck2 project root from nested subdir" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("blood_runner_root_")?
+        let raw_root = tmp.path()
+        defer std.test.TempDir.close_quiet(move tmp)
+        let root = std.sys.Fs.resolve(raw_root)?
+
+        let subdir = std.path.join(root, "sub/pkg")
+        let spec = std.path.join(root, "buck-out/v2/stage.tsv")
+        std.sys.Fs.make_dir_all(subdir)?
+        std.sys.Fs.make_dir_all(parent_dir_or_dot(spec))?
+        std.sys.write_text(std.path.join(root, ".buckconfig"), "")?
+        std.sys.write_text(spec, "")?
+
+        // Absolute buck-out spec resolves project root even from a nested subdirectory.
+        assert resolve_base_dir(subdir, spec) == root
+        // Relative buck-out spec walks up to find the project root.
+        assert resolve_base_dir(subdir, "buck-out/v2/stage.tsv") == root
+        // Non-Buck2 specs keep the caller's cwd unchanged.
+        let plain_spec = std.path.join(subdir, "stage.tsv")
+        std.sys.write_text(plain_spec, "")?
+        assert resolve_base_dir(subdir, plain_spec) == subdir
+    }
+}
+
+test "resolve_package_root handles root, nested, and workspace overrides" {
+    assert resolve_package_root("/repo", .None, "") == "/repo"
+    assert resolve_package_root("/repo", .None, ".") == "/repo"
+    assert resolve_package_root("/repo", .None, "sub/pkg") == "/repo/sub/pkg"
+    assert resolve_package_root("/other", .Some("/ws"), "") == "/ws"
+    assert resolve_package_root("/other", .Some("/ws"), "sub/pkg") == "/ws/sub/pkg"
+}
+
+test "parse_tsv_line handles normal, crlf, and blank lines" {
+    let .Some(a) = parse_tsv_line("src/main.blood\tapp/main.blood") else { assert false }
+    assert a.0 == "src/main.blood"
+    assert a.1 == "app/main.blood"
+
+    let .Some(b) = parse_tsv_line("src/a.blood\tapp/a.blood\r") else { assert false }
+    assert b.0 == "src/a.blood"
+    assert b.1 == "app/a.blood"
+
+    assert parse_tsv_line("") is .None
+    assert parse_tsv_line("no_tab_here") is .None
+    assert parse_tsv_line("\tmissing_src") is .None
+    assert parse_tsv_line("missing_rel\t") is .None
+}
+
+test "needs_wasm_ld detects wasm32 build targets only" {
+    assert needs_wasm_ld("build", ["app", "--target", "wasm32-unknown-unknown"])
+    assert needs_wasm_ld("build", ["app", "--target=wasm32-wasip1"])
+    assert !needs_wasm_ld("build", ["app", "--target", "x86_64-unknown-linux-gnu"])
+    assert !needs_wasm_ld("check", ["--target", "wasm32-unknown-unknown"])
+    assert !needs_wasm_ld("lint", ["app"])
+}
+
+test "has_flag, abs_path, parent_dir_or_dot, and exit_code_of" {
+    assert has_flag(["--fix", "--dry-run", "app"], "--dry-run")
+    assert !has_flag(["--fix", "app"], "--dry-run")
+    assert abs_path("/work", "rel/file.blood") == "/work/rel/file.blood"
+    assert abs_path("/work", "/abs/file.blood") == "/abs/file.blood"
+    assert parent_dir_or_dot("a/b/c.blood") == "a/b"
+    assert parent_dir_or_dot("solo.blood") == "."
+    assert exit_code_of(.Code(0)) == 0
+    assert exit_code_of(.Code(42)) == 42
+    assert exit_code_of(.Signal(2)) == 130
+    assert exit_code_of(.Signal(15)) == 143
+    assert exit_code_of(.Unknown) == 1
+}
+
+test "stage_workspace dereferences file and directory symlinks" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("blood_runner_stage_")?
+        let root = tmp.path()
+        defer std.test.TempDir.close_quiet(move tmp)
+
+        let real_file = std.path.join(root, "real.blood")
+        std.sys.write_text(real_file, "real-file")?
+        let link_file = std.path.join(root, "link.blood")
+        std.sys.Fs.symlink(real_file, link_file)?
+
+        let real_dir = std.path.join(root, "real_dir")
+        let nested_dir = std.path.join(real_dir, "nested")
+        std.sys.Fs.make_dir_all(nested_dir)?
+        let nested_file = std.path.join(nested_dir, "vec.blood")
+        std.sys.write_text(nested_file, "vec-code")?
+        let link_inside = std.path.join(nested_dir, "alias.blood")
+        std.sys.Fs.symlink(real_file, link_inside)?
+
+        let link_dir = std.path.join(root, "link_dir")
+        std.sys.Fs.symlink(real_dir, link_dir)?
+
+        let spec = std.path.join(root, "stage.tsv")
+        std.sys.write_text(spec, "$link_file\tapp/main.blood\n$link_dir\tmath/sources")?
+
+        let ws = std.path.join(root, "ws")
+        std.sys.Fs.make_dir_all(ws)?
+        stage_workspace(root, spec, ws)?
+
+        let staged_main = std.path.join(ws, "app/main.blood")
+        let staged_vec = std.path.join(ws, "math/nested/vec.blood")
+        let staged_alias = std.path.join(ws, "math/nested/alias.blood")
+
+        assert std.sys.Fs.lstat(staged_main)?.kind is .File
+        assert std.sys.Fs.lstat(staged_vec)?.kind is .File
+        assert std.sys.Fs.lstat(staged_alias)?.kind is .File
+        assert std.sys.Fs.read_text(staged_main)? == "real-file"
+        assert std.sys.Fs.read_text(staged_vec)? == "vec-code"
+        assert std.sys.Fs.read_text(staged_alias)? == "real-file"
+    }
+}

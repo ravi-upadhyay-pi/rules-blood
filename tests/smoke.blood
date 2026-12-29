@@ -1,0 +1,10 @@
+namespace smoke
+
+pub fn add_two(a: i32, b: i32) -> i32 {
+    a + b
+}
+
+test "add_two sums integers" {
+    assert(add_two(2, 3) == 5)
+    assert(add_two(-4, 4) == 0)
+}

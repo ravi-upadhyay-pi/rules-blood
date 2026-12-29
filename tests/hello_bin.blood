@@ -1,0 +1,5 @@
+namespace hello_bin
+
+pub fn main() {
+    assert(smoke.add_two(20, 22) == 42)
+}

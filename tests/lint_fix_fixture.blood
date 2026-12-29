@@ -1,0 +1,6 @@
+namespace lint_fix_fixture
+
+pub fn run(x: i32) -> i32 {
+    let y: i32 = x.clone()
+    lint_dirty_dep.copy_val(y)
+}

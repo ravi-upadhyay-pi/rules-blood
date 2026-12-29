@@ -1,4 +1,42 @@
+load("//buck2:defs.bzl", "blood_lint", "blood_test")
+load("//buck2:toolchain.bzl", "blood_runner")
+load("//starlark:toolchain.bzl", "RUNNER_CAPS")
+
 export_file(
     name = "bootstrap_runner.sh",
     visibility = ["PUBLIC"],
+)
+
+export_file(
+    name = "copy_sources.sh",
+    visibility = ["PUBLIC"],
+)
+
+export_file(
+    name = "runner.blood",
+    visibility = ["PUBLIC"],
+)
+
+blood_runner(
+    name = "runner",
+    visibility = ["PUBLIC"],
+)
+
+blood_test(
+    name = "runner_unit_test",
+    caps = RUNNER_CAPS,
+    package_name = "blood_runner",
+    srcs = [
+        "runner.blood",
+        "runner_tests.blood",
+    ],
+)
+
+blood_lint(
+    name = "runner_lint",
+    caps = RUNNER_CAPS,
+    dead = True,
+    entries = ["blood_runner.main"],
+    package_name = "blood_runner",
+    srcs = ["runner.blood"],
 )
