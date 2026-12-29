@@ -15,7 +15,7 @@ To avoid duplicating compiler logic across build systems, the repository is desi
 | `starlark/` | Logic shared by both build systems: compiler flags, generated manifests, source layout, releases, and the package catalog |
 | `bazel/` | Bazel rules, toolchain, and `@blood_pkgs` |
 | `buck2/` | Buck2 rules, default toolchain, and first-party packages |
-| `pkgs/` | Public Buck2 targets for Blood's first-party packages (`@rules_blood//pkgs:<name>`) |
+| `pkgs/` | Public Buck2 targets for Blood's first-party packages (`@rules_blood//pkgs:<name>`) and the `bproto` code generator |
 | `tools/` | The workspace-staging runner (`runner.blood`), bootstrapped with the downloaded Blood compiler |
 
 ## What You Need Installed
@@ -263,9 +263,17 @@ blood_binary(
 | `http` | HTTP/1.1 and HTTP/2 clients and servers (TLS and cryptography are early pre-alpha and unaudited upstream) |
 | `tls`, `tls_io` | TLS 1.3 and its non-blocking network streams (early pre-alpha and unaudited upstream) |
 | `schedule` | Composable retry and repeat schedules |
-| `proto` | Protobuf wire codecs |
+| `proto`, `proto_gen` | Protobuf wire codecs, and the library behind the `bproto` code generator |
+| `grpc` | gRPC clients and servers over `http` (TLS and cryptography are early pre-alpha and unaudited upstream) |
 | `lz4` | LZ4 compression and decompression |
+| `verify` | Property-based tests and model checking, for use in `blood_test` |
 | `abi`, `ui_authority`, `ui_doc`, `ui_handoff`, `ui_render_plan`, `ui_tokens` | Sub-packages underlying `ui` |
+
+`@rules_blood//pkgs:bproto` is Blood's code generator for `.proto` files. In Buck2 it reuses the same downloaded source archive as the first-party packages and extracts only `apps/bproto` when needed. Use it as a tool in your own rules, or run it directly:
+
+```sh
+buck2 run rules_blood//pkgs:bproto -- generate --proto-path protos --out generated api/user.proto
+```
 
 ## Bazel (Bzlmod) Setup
 

@@ -13,6 +13,11 @@ export_file(
 )
 
 export_file(
+    name = "extract_sources.sh",
+    visibility = ["PUBLIC"],
+)
+
+export_file(
     name = "runner.blood",
     visibility = ["PUBLIC"],
 )
