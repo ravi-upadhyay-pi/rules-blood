@@ -1,0 +1,4 @@
+export_file(
+    name = "bootstrap_runner.sh",
+    visibility = ["PUBLIC"],
+)
