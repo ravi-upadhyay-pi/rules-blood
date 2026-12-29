@@ -1,0 +1,34 @@
+namespace graphics_test
+
+test "math composes transforms" {
+    let m = math.Mat4.from_scale_rotation_translation(math.Vec3.ONE, math.Quat.IDENTITY, math.Vec3.new(1.0, 2.0, 3.0))
+    let p = m.transform_point3(math.Vec3.ZERO)
+    assert(p.x == 1.0 && p.y == 2.0 && p.z == 3.0)
+}
+
+test "motion spring settles on its target" {
+    let v = motion.rest(0.0)
+    motion.retarget(mut v, 100.0)
+    for _ in 0..240 { let _ = motion.advance(mut v, motion.POP.enter, 1.0 / 60.0, 0.01) }
+    assert(!motion.moving(v))
+    assert(v.x == 100.0)
+}
+
+test "noise is repeatable for one seed" {
+    let n = noise.Noise { seed: 7 }
+    assert(n.simplex2(0.3, 0.7).value == n.simplex2(0.3, 0.7).value)
+}
+
+test "materials evaluate physical surface samples" {
+    assert(materials.catalog().len() == 20)
+    let s = materials.eval_recipe(.OakQuartersawn, 0.1, 0.2, 1)
+    assert(s.roughness >= 0.0 && s.roughness <= 1.0)
+}
+
+test "timeline converts frames to nanoseconds" {
+    assert(timeline.frame_to_ns(60, timeline.Fps(60u32)) == 1_000_000_000)
+}
+
+test "color round-trips sRGB bytes" {
+    assert(color.to_srgb_u8(color.from_srgb_u8(128)) == 128)
+}

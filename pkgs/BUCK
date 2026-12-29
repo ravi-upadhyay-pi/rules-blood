@@ -1,0 +1,5 @@
+# Public Buck2 targets for Blood's first-party packages (`@rules_blood//pkgs:<name>`).
+# Downloaded lazily only when a target depends on a package.
+load("//buck2:pkgs.bzl", "blood_packages_download")
+
+blood_packages_download(name = "blood_packages")
