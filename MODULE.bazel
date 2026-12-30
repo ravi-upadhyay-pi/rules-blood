@@ -1,0 +1,11 @@
+module(
+    name = "rules_blood",
+    version = "0.1.0",
+)
+
+bazel_dep(name = "platforms", version = "1.0.0")
+
+blood = use_extension("//bazel:extensions.bzl", "blood", dev_dependency = True)
+blood.toolchain(version = "0.0.22")
+use_repo(blood, "blood_pkgs", "blood_toolchains")
+register_toolchains("@blood_toolchains//:all", dev_dependency = True)

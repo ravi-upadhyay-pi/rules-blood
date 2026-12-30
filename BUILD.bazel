@@ -1,0 +1,12 @@
+"""Root Bazel package for rules_blood."""
+
+exports_files([
+    "LICENSE",
+    "README.md",
+])
+
+filegroup(
+    name = "buck2_rules",
+    srcs = glob(["buck2/*.bzl"]),
+    visibility = ["//tests:__pkg__"],
+)
