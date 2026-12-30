@@ -1,4 +1,4 @@
-"""Pure-Starlark catalog of Blood's first-party systems, networking, UI, graphics, math, and media packages."""
+"""Pure-Starlark catalog of Blood's first-party systems, networking, testing, UI, graphics, math, and media packages."""
 
 load(":toolchain.bzl", "DEFAULT_BLOOD_REPO")
 
@@ -9,23 +9,30 @@ BLOOD_PKGS_SHA256 = {
 UI_WEB_JS_GLOB = "ui/web/js/*.js"
 UI_LINUX_SHADER = "ui/linux/shaders.wgsl.inc"
 
-def _pkg(dir, deps = None, caps = None, nested = None, package_name = "", ffi_symbols = None):
+def _pkg(dir, deps = None, caps = None, nested = None, exclude = None, package_name = "", ffi_symbols = None):
     return {
         "dir": dir,
         "deps": deps or [],
         "caps": caps or [],
         "nested": nested or [],
+        "exclude": exclude or [],
         "package_name": package_name,
         "ffi_symbols": ffi_symbols or [],
     }
 
-# Mirrors `deps`, `caps`, and `ffi.symbols` from each upstream `package.blood`.
+# Mirrors `deps`, `caps`, and `ffi.symbols` from each upstream `package.blood`. `nested` lists subdirectories, and
+# `exclude` lists single files, that are not part of the package.
 FIRST_PARTY_PACKAGES = {
     "abi": _pkg("abi", nested = ["export_tests"]),
     "audio": _pkg("audio", caps = ["Fs"], nested = ["sfx", "tests"]),
     "audio_sfx": _pkg("audio/sfx", deps = ["audio"], caps = ["Fs"], package_name = "audio.sfx"),
     "bsqlite": _pkg("bsqlite", caps = ["Clock", "Fs", "Stdio"], nested = ["cabi", "compat", "oracle"]),
     "color": _pkg("color"),
+    "grpc": _pkg(
+        "grpc",
+        deps = ["http", "proto"],
+        caps = ["Clock", "Fs", "Net", "Process", "Random", "Scheduler"],
+    ),
     "http": _pkg(
         "http",
         deps = ["schedule", "tls", "tls_io"],
@@ -39,6 +46,7 @@ FIRST_PARTY_PACKAGES = {
     "motion": _pkg("motion"),
     "noise": _pkg("noise"),
     "proto": _pkg("proto", nested = ["gen"]),
+    "proto_gen": _pkg("proto/gen", deps = ["proto"], package_name = "proto.gen"),
     "schedule": _pkg("schedule", caps = ["Clock"]),
     "shader": _pkg("shader", deps = ["color"]),
     "svg": _pkg("svg", deps = ["color", "xml"]),
@@ -70,6 +78,7 @@ FIRST_PARTY_PACKAGES = {
     "ui_render_plan": _pkg("ui/render_plan", package_name = "ui.render_plan"),
     "ui_tokens": _pkg("ui/tokens", package_name = "ui.tokens"),
     "ui_web": _pkg("ui/web", deps = ["abi", "ui"], package_name = "ui.web"),
+    "verify": _pkg("verify", exclude = ["verify_walks.blood"]),
     "xml": _pkg("xml"),
 }
 
@@ -91,10 +100,14 @@ def pkgs_strip_prefix(version):
     """Returns the archive prefix pointing directly at `pkg/`."""
     return "blood-{}/pkg".format(version)
 
+def bproto_strip_prefix(version):
+    """Returns the archive prefix pointing directly at the `bproto` generator sources."""
+    return "blood-{}/apps/bproto".format(version)
+
 def package_exclude_globs(pkg):
-    """Returns glob exclusion patterns for manifests, tests, and nested subpackages."""
+    """Returns glob exclusion patterns for manifests, tests, nested subpackages, and excluded files."""
     pkg_dir = pkg["dir"]
     return [
         pkg_dir + "/**/package.blood",
         pkg_dir + "/**/*_tests.blood",
-    ] + ["{}/{}/**".format(pkg_dir, sub) for sub in pkg["nested"]]
+    ] + ["{}/{}/**".format(pkg_dir, sub) for sub in pkg["nested"]] + ["{}/{}".format(pkg_dir, file) for file in pkg["exclude"]]

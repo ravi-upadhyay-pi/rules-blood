@@ -12,6 +12,7 @@ load(
 load(
     "//starlark:pkgs.bzl",
     "FIRST_PARTY_PACKAGES",
+    "bproto_strip_prefix",
     "package_exclude_globs",
     "pkgs_download_url",
     "pkgs_strip_prefix",
@@ -215,6 +216,7 @@ def _test_pkgs():
         "pkgs_download_url",
     )
     _assert_eq(pkgs_strip_prefix("0.0.22"), "blood-0.0.22/pkg", "pkgs_strip_prefix")
+    _assert_eq(bproto_strip_prefix("0.0.22"), "blood-0.0.22/apps/bproto", "bproto_strip_prefix")
     _assert_eq(
         package_exclude_globs(FIRST_PARTY_PACKAGES["math"]),
         ["math/**/package.blood", "math/**/*_tests.blood", "math/tex/**"],
@@ -223,6 +225,13 @@ def _test_pkgs():
     for name, pkg in FIRST_PARTY_PACKAGES.items():
         for cap in pkg["caps"]:
             _assert_eq(cap in VALID_CAPS, True, "{} capability {}".format(name, cap))
+    _assert_eq(
+        package_exclude_globs(FIRST_PARTY_PACKAGES["verify"]),
+        ["verify/**/package.blood", "verify/**/*_tests.blood", "verify/verify_walks.blood"],
+        "package_exclude_globs_with_excluded_file",
+    )
+    _assert_eq(FIRST_PARTY_PACKAGES["grpc"]["deps"], ["http", "proto"], "grpc_deps")
+    _assert_eq(FIRST_PARTY_PACKAGES["proto_gen"]["package_name"], "proto.gen", "proto_gen_package_name")
 
 def check_starlark_core():
     """Fails if any assertion does not hold. Called while loading `tests/`, in both build systems."""
