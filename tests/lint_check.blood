@@ -75,7 +75,7 @@ priv fn check_dead(symbol: str, command_line: Vec<str>) needs { std.sys.Process 
     expect(report.contains(symbol), "expected $symbol in the output:\n$report")?
 }
 
-/// Runs the command as `buck2 run` and `bazel run` do from `workspace`.
+/// Runs the command as `weld run` does from `workspace`.
 priv fn run_in(workspace: str, command_line: Vec<str>) -> std.sys.Output needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
     let command = to_command(command_line)
     let environment: Vec<str> = ["BUILD_WORKSPACE_DIRECTORY=$workspace"]

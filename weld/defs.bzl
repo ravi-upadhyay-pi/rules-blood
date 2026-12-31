@@ -1,4 +1,4 @@
-"""Buck2 rules for building and testing Blood packages, backed by `//starlark`."""
+"""Weld rules for building, testing, and linting Blood packages, backed by `//starlark`."""
 
 load(
     "//starlark:package.bzl",
@@ -45,6 +45,28 @@ BloodWasmInfo = provider(
     ],
 )
 
+def blood_wasm(name, ld_flags = None, **kwargs):
+    """Builds a `wasm32-unknown-unknown` cdylib `.wasm` module exporting linear memory."""
+    blood_binary(
+        name = name,
+        target = TARGET_WASM32,
+        emit = "cdylib",
+        ld_flags = wasm_ld_flags(ld_flags),
+        **kwargs
+    )
+
+def _common_attrs():
+    return {
+        "allow_ffi": attrs.bool(default = False),
+        "caps": attrs.list(attrs.string(), default = []),
+        "deps": attrs.list(attrs.dep(providers = [BloodInfo]), default = []),
+        "ffi_symbols": attrs.list(attrs.string(), default = []),
+        "ld_flags": attrs.list(attrs.string(), default = []),
+        "package_name": attrs.string(default = ""),
+        "srcs": attrs.list(attrs.source()),
+        "_blood_toolchain": blood_toolchain_dep(),
+    }
+
 def _make_self_package(ctx, pkg_name, entry):
     manifest = ctx.actions.write(
         "_{}/package.blood".format(ctx.label.name),
@@ -62,7 +84,6 @@ def _make_self_package(ctx, pkg_name, entry):
         label = str(ctx.label),
         pkg_name = pkg_name,
         manifest = manifest,
-        # Buck2 `Artifact.short_path` is already relative to the owning package.
         srcs = [(src, src.short_path) for src in ctx.attrs.srcs],
     )
 
@@ -70,7 +91,7 @@ def _collect_packages(ctx, self_pkg):
     tset = ctx.actions.tset(
         BloodPackageSet,
         value = self_pkg,
-        children = [d[BloodInfo].transitive_packages for d in ctx.attrs.deps],
+        children = [dep[BloodInfo].transitive_packages for dep in ctx.attrs.deps],
     )
     return dedupe_packages(list(tset.traverse())), tset
 
@@ -78,14 +99,9 @@ def _toolchain(ctx):
     return ctx.attrs._blood_toolchain[BloodToolchainInfo]
 
 def _stage_workspace(ctx, packages, grants = [], data = None):
-    """Writes `workspace.blood` and `stage.tsv` for `packages` (and optional `data`) and returns `stage.tsv`.
-
-    `with_inputs = True` attaches all referenced source, data, and manifest artifacts to
-    `stage.tsv` so Buck2 materializes them whenever the spec file is used.
-    """
     ws_file = ctx.actions.write(
         "_{}/workspace.blood".format(ctx.label.name),
-        render_workspace_blood([p.pkg_name for p in packages], grants),
+        render_workspace_blood([pkg.pkg_name for pkg in packages], grants),
     )
     return ctx.actions.write(
         "_{}/stage.tsv".format(ctx.label.name),
@@ -102,7 +118,6 @@ def _runner_command_from_spec(
         package_dir = None,
         cc = None,
         trailing_separator = False):
-    """Builds the `blood-runner` command line for an already-staged `spec_file`."""
     trailing = ["--"] if trailing_separator and not extra_args else []
     return cmd_args(
         toolchain.runner,
@@ -121,7 +136,6 @@ def _runner_command_from_spec(
     )
 
 def _runner_command(ctx, packages, mode, out = "", grants = [], extra_args = None, data = None, package_dir = None):
-    """Stages `packages` and returns the command that runs `blood <mode>` on them."""
     spec_file = _stage_workspace(ctx, packages, grants = grants, data = data)
     return _runner_command_from_spec(
         _toolchain(ctx),
@@ -131,20 +145,6 @@ def _runner_command(ctx, packages, mode, out = "", grants = [], extra_args = Non
         extra_args = extra_args,
         package_dir = package_dir,
     )
-
-def _common_attrs():
-    return {
-        "allow_ffi": attrs.bool(default = False),
-        # `render_package_blood` checks these against `VALID_CAPS`, because `attrs.enum` allows only lowercase names.
-        "caps": attrs.list(attrs.string(), default = []),
-        "deps": attrs.list(attrs.dep(providers = [BloodInfo]), default = []),
-        "ffi_symbols": attrs.list(attrs.string(), default = []),
-        "ld_flags": attrs.list(attrs.string(), default = []),
-        "package_name": attrs.string(default = ""),
-        "srcs": attrs.list(attrs.source()),
-        # Resolves to `@rules_blood//buck2:blood` by default, or the `[blood] toolchain` root config override.
-        "_blood_toolchain": blood_toolchain_dep(),
-    }
 
 def _blood_library_impl(ctx):
     pkg_name = ctx.attrs.package_name or ctx.label.name
@@ -160,8 +160,10 @@ def _blood_library_impl(ctx):
         )
         checks.append(stamp)
     return [
-        # Building the library checks it; depending on it does not.
-        DefaultInfo(default_outputs = ctx.attrs.srcs, other_outputs = checks),
+        DefaultInfo(
+            default_outputs = [src for src, _ in self_pkg.srcs],
+            other_outputs = checks,
+        ),
         BloodInfo(
             pkg_name = pkg_name,
             caps = ctx.attrs.caps,
@@ -171,6 +173,7 @@ def _blood_library_impl(ctx):
     ]
 
 blood_library = rule(
+    doc = "Defines a Blood library package; building it runs `blood check` unless `check = False`.",
     impl = _blood_library_impl,
     attrs = dict(_common_attrs(), **{
         "check": attrs.bool(default = True),
@@ -185,15 +188,7 @@ def _blood_binary_impl(ctx):
         entry = manifest_entry(pkg_name, entry = ctx.attrs.entry, emit = ctx.attrs.emit),
     )
     packages, _ = _collect_packages(ctx, self_pkg)
-    out_name = default_output_name(ctx.label.name, target = ctx.attrs.target, out = ctx.attrs.out)
-    out = ctx.actions.declare_output(out_name)
-    compiler_args = build_compiler_args(
-        pkg_name,
-        entry = ctx.attrs.entry,
-        target = ctx.attrs.target,
-        emit = ctx.attrs.emit,
-        release = ctx.attrs.release,
-    )
+    out = ctx.actions.declare_output(default_output_name(ctx.label.name, target = ctx.attrs.target, out = ctx.attrs.out))
     is_wasm = is_wasm_target(ctx.attrs.target)
     ctx.actions.run(
         _runner_command(
@@ -202,7 +197,13 @@ def _blood_binary_impl(ctx):
             "build",
             out = out.as_output(),
             grants = ctx.attrs.grants,
-            extra_args = compiler_args,
+            extra_args = build_compiler_args(
+                pkg_name,
+                entry = ctx.attrs.entry,
+                target = ctx.attrs.target,
+                emit = ctx.attrs.emit,
+                release = ctx.attrs.release,
+            ),
         ),
         category = "blood_build",
         env = toolchain_env(_toolchain(ctx), include_wasm_ld = is_wasm) | cpu_env(ctx.attrs.cpu),
@@ -219,6 +220,7 @@ def _blood_binary_impl(ctx):
     return providers
 
 blood_binary = rule(
+    doc = "Compiles a Blood executable or library artifact (`target` / `emit` / `release`).",
     impl = _blood_binary_impl,
     attrs = dict(_common_attrs(), **{
         "cpu": attrs.string(default = ""),
@@ -231,23 +233,7 @@ blood_binary = rule(
     }),
 )
 
-def blood_wasm(name, ld_flags = None, **kwargs):
-    """Builds a `wasm32-unknown-unknown` cdylib `.wasm` module exporting linear memory."""
-    blood_binary(
-        name = name,
-        target = TARGET_WASM32,
-        emit = "cdylib",
-        ld_flags = wasm_ld_flags(ld_flags),
-        **kwargs
-    )
-
 def _blood_test_impl(ctx):
-    """Runs `blood test` via `buck2 test` and exposes a runnable launcher for `buck2 run`.
-
-    Both execution modes pass `--package-dir` so `blood-runner` exports the same
-    `BLOOD_PACKAGE_ROOT` pointing at this target's source package directory, and
-    stage any `data` files into the workspace at their package-relative paths.
-    """
     pkg_name = ctx.attrs.package_name or ctx.label.name
     self_pkg = _make_self_package(ctx, pkg_name, entry = "")
     packages, _ = _collect_packages(ctx, self_pkg)
@@ -266,10 +252,9 @@ def _blood_test_impl(ctx):
     )
     return [
         DefaultInfo(),
-        # Staged paths are relative to the project root.
-        ExternalRunnerTestInfo(
-            type = "blood",
-            command = [cmd],
+        TestInfo(
+            name = ctx.label.name,
+            command = cmd,
             env = toolchain_env(toolchain),
             run_from_project_root = True,
         ),
@@ -277,18 +262,20 @@ def _blood_test_impl(ctx):
     ]
 
 blood_test = rule(
+    doc = "Runs `blood test` via `weld test` and exposes `RunInfo` for `weld run`.",
     impl = _blood_test_impl,
     attrs = dict(_common_attrs(), **{
         "data": attrs.list(attrs.source(), default = []),
         "grants": attrs.list(attrs.string(), default = []),
     }),
+    is_test = True,
 )
 
 def _blood_lint_impl(ctx):
-    """Builds a Buck2 test target that runs `blood lint` on this package's `srcs` only."""
     pkg_name = ctx.attrs.package_name or ctx.label.name
     self_pkg = _make_self_package(ctx, pkg_name, entry = "")
     packages, _ = _collect_packages(ctx, self_pkg)
+    toolchain = _toolchain(ctx)
     cmd = _runner_command(
         ctx,
         packages,
@@ -297,33 +284,31 @@ def _blood_lint_impl(ctx):
         extra_args = lint_args(pkg_name, dead = ctx.attrs.dead, entries = ctx.attrs.entries),
     )
     return [
-        # ExternalRunnerTestInfo registers this target with `buck2 test`; DefaultInfo is empty because linting produces no build artifact.
         DefaultInfo(),
-        ExternalRunnerTestInfo(
-            type = "blood",
-            command = [cmd],
-            env = toolchain_env(_toolchain(ctx)),
+        TestInfo(
+            name = ctx.label.name,
+            command = cmd,
+            env = toolchain_env(toolchain),
             run_from_project_root = True,
         ),
     ]
 
-# Test rule that runs `blood lint` scoped to this target's `srcs` (with optional dead-code checking).
 blood_lint = rule(
+    doc = "Runs `blood lint` scoped to this target's `srcs` (with optional dead-code checking).",
     impl = _blood_lint_impl,
     attrs = dict(_common_attrs(), **{
         "dead": attrs.bool(default = False),
         "entries": attrs.list(attrs.string(), default = []),
         "grants": attrs.list(attrs.string(), default = []),
     }),
+    is_test = True,
 )
 
 def _blood_lint_fix_impl(ctx):
-    """Builds a runnable target (`buck2 run`) that applies `blood lint --fix` back to editable `srcs`."""
     pkg_name = ctx.attrs.package_name or ctx.label.name
     self_pkg = _make_self_package(ctx, pkg_name, entry = "")
     packages, _ = _collect_packages(ctx, self_pkg)
     spec_file = _stage_workspace(ctx, packages, grants = ctx.attrs.grants)
-    # Record only editable source files belonging to `self_pkg` so writeback never touches dependencies or generated `package.blood` manifests.
     writeback_file = ctx.actions.write(
         "_{}/writeback.tsv".format(ctx.label.name),
         [
@@ -342,13 +327,12 @@ def _blood_lint_fix_impl(ctx):
         cc = toolchain.cc,
     )
     return [
-        # RunInfo makes the target executable with `buck2 run` and `$(exe ...)`.
         DefaultInfo(),
         RunInfo(args = run_cmd),
     ]
 
-# Runnable rule (`buck2 run`) that runs `blood lint --fix` on this package and writes edits back to `srcs`.
 blood_lint_fix = rule(
+    doc = "Runnable target (`weld run`) applying `blood lint --fix` back to editable `srcs`.",
     impl = _blood_lint_fix_impl,
     attrs = dict(_common_attrs(), **{
         "grants": attrs.list(attrs.string(), default = []),
@@ -356,14 +340,14 @@ blood_lint_fix = rule(
 )
 
 def _blood_check_test_impl(ctx):
-    """Runs `blood check` on `pkg` and its transitive dependencies as a test target."""
     packages = dedupe_packages(list(ctx.attrs.pkg[BloodInfo].transitive_packages.traverse()))
+    toolchain = _toolchain(ctx)
     return [
         DefaultInfo(),
-        ExternalRunnerTestInfo(
-            type = "blood",
-            command = [_runner_command(ctx, packages, "check", grants = ctx.attrs.grants)],
-            env = toolchain_env(_toolchain(ctx)),
+        TestInfo(
+            name = ctx.label.name,
+            command = _runner_command(ctx, packages, "check", grants = ctx.attrs.grants),
+            env = toolchain_env(toolchain),
             run_from_project_root = True,
         ),
     ]
@@ -376,4 +360,5 @@ blood_check_test = rule(
         "pkg": attrs.dep(providers = [BloodInfo]),
         "_blood_toolchain": blood_toolchain_dep(),
     },
+    is_test = True,
 )

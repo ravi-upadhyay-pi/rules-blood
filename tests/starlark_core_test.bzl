@@ -234,7 +234,7 @@ def _test_pkgs():
     _assert_eq(FIRST_PARTY_PACKAGES["proto_gen"]["package_name"], "proto.gen", "proto_gen_package_name")
 
 def check_starlark_core():
-    """Fails if any assertion does not hold. Called while loading `tests/`, in both build systems."""
+    """Fails if any assertion does not hold. Called while loading `tests/`."""
     _test_toolchain()
     _test_targets()
     _test_package()

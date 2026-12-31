@@ -4,28 +4,14 @@ on:
   push:
     branches: [main]
 jobs:
-  buck2:
+  weld:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: ravi-upadhyay-pi/setup-ci/buck2@main
-      - name: Build and test with Buck2
+      - uses: ravi-upadhyay-pi/setup-ci/weld@main
+        env:
+          POST_JOB_STATUS: ${{ job.status }}
+      - name: Build and test with Weld
         run: |
-          buck2 build //...
-          buck2 test //...
-  bazel:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: bazel-contrib/setup-bazel@0.19.2
-        with:
-          bazelisk-cache: true
-          disk-cache: true
-          repository-cache: true
-          cache-save: ${{ github.event_name != 'pull_request' }}
-      - uses: mlugg/setup-zig@v2.2.1
-        with:
-          version: 0.17.1
-          use-cache: false
-      - name: Build and test with Bazel
-        run: bazel test --action_env=BLOOD_ZIG="$(command -v zig)" --action_env=BLOOD_WASM_LD="$GITHUB_WORKSPACE/tools/zig_wasm_ld.sh" //...
+          weld build //...
+          weld test //...

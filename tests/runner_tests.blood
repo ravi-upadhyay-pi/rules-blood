@@ -204,7 +204,7 @@ test "build_noWasmLd_explainsSettings" {
 
         // Assert: the error shows both ways to configure one.
         assert result.status is .Code(1)
-        assert result.stderr.contains("wasm_ld = third_party//zig:wasm_ld")
+        assert result.stderr.contains("\"wasm_ld\": \"@third_party//zig:wasm_ld\"")
         assert result.stderr.contains("BLOOD_WASM_LD=/path/to/wasm-ld")
     }
 }
@@ -252,7 +252,7 @@ test "test_ccFlag_setsBloodCc" {
         let root = create_sandbox(directory, PRINT_TOOLS)?
         write_script("$root/tools/clang", "exit 0")?
 
-        // Act: pass the C compiler as a flag, as `buck2 run` does.
+        // Act: pass the C compiler as a flag, as `weld run` does.
         let result = run_runner(root, root, ["test", "", "--cc", "tools/clang"], [])?
 
         // Assert: the Blood compiler sees the variable.
@@ -320,7 +320,7 @@ test "test_workspaceDirectory_exportsPathInsideIt" {
         defer std.r#test.TempDir.close_quiet(move temp_dir)
         let root = create_sandbox(directory, PRINT_PACKAGE_ROOT)?
 
-        // Act: run the test from elsewhere, with the repository in the variable that `bazel run` sets.
+        // Act: run the test from elsewhere with an explicit workspace directory override.
         let result = run_runner(root, root, ["test", "", "--package-dir", "sub/pkg"], ["BUILD_WORKSPACE_DIRECTORY=$root/repo"])?
 
         // Assert: the package is inside the repository.
@@ -446,7 +446,7 @@ test "lintFix_noWorkspaceDirectory_updatesStartDirectory" {
         defer std.r#test.TempDir.close_quiet(move temp_dir)
         let root = create_lint_fix_sandbox(directory)?
 
-        // Act: fix the package from the repository, without the variable that `bazel run` sets.
+        // Act: fix the package from the repository without a workspace directory override.
         let result = lint_fix(root, "$root/repo", [], [])?
 
         // Assert: the repository changed.

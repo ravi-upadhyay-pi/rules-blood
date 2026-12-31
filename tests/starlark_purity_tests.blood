@@ -84,7 +84,7 @@ test "checkCore_loadsFromCore_acceptsBothLabelForms" {
 
 test "checkCore_loadFromAdapter_reportsLabel" {
     // Arrange: the core loads from an adapter.
-    let source = "load(\n    \"//buck2:defs.bzl\",\n    \"x\",\n)\n"
+    let source = "load(\n    \"//weld:defs.bzl\",\n    \"x\",\n)\n"
 
     // Act: check the file.
     let problems = check_core(source)
@@ -92,7 +92,7 @@ test "checkCore_loadFromAdapter_reportsLabel" {
     // Assert: the label is named.
     assert problems.len() == 1
     assert problems[0].line == 2
-    assert problems[0].message.contains("//buck2:defs.bzl")
+    assert problems[0].message.contains("//weld:defs.bzl")
 }
 
 test "checkAdapter_loadFromCore_accepts" {

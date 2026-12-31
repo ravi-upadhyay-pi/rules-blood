@@ -1,4 +1,4 @@
-load("//buck2:defs.bzl", "blood_binary", "blood_check_test", "blood_library", "blood_lint", "blood_lint_fix", "blood_test", "blood_wasm")
+load("//weld:defs.bzl", "blood_binary", "blood_check_test", "blood_library", "blood_lint", "blood_lint_fix", "blood_test", "blood_wasm")
 load(":lint_test_rules.bzl", "blood_lint_expect_fail")
 load(":run_test.bzl", "run_test")
 load(":shared_targets.bzl", "declare_shared_targets")
@@ -17,10 +17,11 @@ declare_shared_targets(
     blood_wasm = blood_wasm,
 )
 
-# Gives the runner the same file name in Buck2 and Bazel.
+# Materialize the runner binary with filename `runner` as expected by `runner_tests.blood`.
 export_file(
     name = "runner",
     src = "//tools:runner",
+    out = "runner",
 )
 
 blood_test(
@@ -48,21 +49,26 @@ same_artifact_test(
 run_test(
     name = "starlark_purity_test",
     command = [
-        "$(exe :starlark_purity)",
+        "$(location :starlark_purity)",
         "--core",
-        "$(location //starlark:rules)",
+        "starlark",
         "--adapter",
-        "$(location //buck2:rules)",
-        "$(location //:bazel_rules)/bazel",
+        "weld",
     ],
+    data = [
+        "//starlark:rules",
+        "//weld:rules",
+    ],
+    tools = [":starlark_purity"],
 )
 
 run_test(
     name = "binary_test",
-    command = ["$(exe :hello_bin)"],
+    command = ["$(location :hello_bin)"],
+    tools = [":hello_bin"],
 )
 
-# Verify `blood_test` exposes `RunInfo` so targets can also be executed via `buck2 run`.
+# Verify `blood_test` exposes `RunInfo` so targets can also be executed via `weld run`.
 run_test(
     name = "runnable_test_check",
     exe = ":data_pkg_root_test",
@@ -76,7 +82,6 @@ blood_lint_expect_fail(
     srcs = ["lint_dead_dirty.blood"],
 )
 
-# Points at the source file itself, which is the path that the fix target writes to.
 export_file(
     name = "lint_fix_fixture",
     src = "lint_fix_fixture.blood",
@@ -86,19 +91,29 @@ export_file(
 run_test(
     name = "lint_fix_test",
     command = [
-        "$(exe :lint_check)",
+        "$(location :lint_check)",
         "--fix",
         "$(location :lint_fix_fixture)",
         "$(location :lint_dirty_dep)",
     ],
+    data = [
+        ":lint_dirty_dep",
+        ":lint_fix_fixture",
+    ],
     exe = ":lint_dirty_fix",
+    tools = [":lint_check"],
 )
 
 run_test(
     name = "wasm_simd_test",
     command = [
-        "$(exe :wasm_simd_check)",
+        "$(location :wasm_simd_check)",
         "$(location :media_wasm)",
         "$(location :media_wasm_no_simd)",
     ],
+    data = [
+        ":media_wasm",
+        ":media_wasm_no_simd",
+    ],
+    tools = [":wasm_simd_check"],
 )

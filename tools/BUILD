@@ -1,26 +1,20 @@
-"""Build-system-agnostic Blood runner compiled and invoked by Bazel and Buck2 Blood rules."""
-
-load("//bazel:defs.bzl", "blood_lint", "blood_test")
-load("//bazel:toolchain.bzl", "blood_runner")
 load("//starlark:toolchain.bzl", "RUNNER_CAPS")
+load("//weld:defs.bzl", "blood_lint", "blood_test")
+load("//weld:toolchain.bzl", "blood_runner")
 
-exports_files(
-    [
-        "bazel_runner_launcher.sh.tpl",
-        "bootstrap_runner.sh",
-        "runner.blood",
-    ],
-    visibility = ["//visibility:public"],
+export_file(
+    name = "runner.blood",
+    src = "runner.blood",
+    visibility = ["PUBLIC"],
 )
 
 blood_runner(
     name = "runner",
-    visibility = ["//visibility:public"],
+    visibility = ["PUBLIC"],
 )
 
 blood_test(
     name = "runner_unit_test",
-    size = "small",
     caps = RUNNER_CAPS,
     package_name = "blood_runner",
     srcs = [
@@ -31,7 +25,6 @@ blood_test(
 
 blood_lint(
     name = "runner_lint",
-    size = "small",
     caps = RUNNER_CAPS,
     dead = True,
     entries = ["blood_runner.main"],

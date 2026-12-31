@@ -9,7 +9,7 @@ RUNNER_ENTRY = "blood_runner.main"
 RUNNER_CAPS = ["Env", "Fs", "Process", "Stdio"]
 
 def runner_bootstrap_args(blood_path, sysroot_path, manifest_path, runner_src_path, out_path):
-    """Constructs the argument vector passed to `tools/bootstrap_runner.sh`."""
+    """Constructs the argument vector for bootstrapping the Blood runner."""
     return [blood_path, sysroot_path, manifest_path, runner_src_path, out_path, RUNNER_ENTRY]
 
 BLOOD_VERSIONS = {

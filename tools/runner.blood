@@ -16,16 +16,19 @@ const MAX_TEMP_ATTEMPTS: u64 = 1000
 
 const MISSING_WASM_LD_HINT: str = """
 rules_blood: WebAssembly targets need `wasm-ld`, and none was configured or found on PATH.
-Configure a hermetic linker target in Buck2 (.buckconfig):
-  [blood]
-  wasm_ld = third_party//zig:wasm_ld
+Configure a hermetic linker target in Weld (WELD):
+  repo(
+      config = {
+          "blood": {
+              "wasm_ld": "@third_party//zig:wasm_ld",
+          },
+      },
+  )
 Or pass an explicit linker path:
-  Buck2 (.buckconfig.local):
-    [blood]
-    wasm_ld = /path/to/wasm-ld
-  Environment / Bazel:
+  Weld (.weld.local):
+    config(blood = {"wasm_ld": "/path/to/wasm-ld"})
+  Environment:
     BLOOD_WASM_LD=/path/to/wasm-ld
-    bazel build --action_env=BLOOD_WASM_LD=/path/to/wasm-ld ...
 """
 
 /// Parsed invocation of `blood-runner`, including optional runner flags and trailing subcommand args.
@@ -188,10 +191,13 @@ pub fn resolve_executable(cwd: str, raw: str) -> Option<str> needs { std.sys.Env
 }
 
 /// Resolves the base directory for relative paths in `stage.tsv`, `writeback.tsv`, and `BLOOD_PACKAGE_ROOT`.
-/// Locates the Buck2 project root when `buck2 run` invokes the runner from a nested subdirectory.
+/// Locates the Weld project root when `weld run` invokes the runner from a nested subdirectory.
 pub fn resolve_base_dir(cwd: str, stage_spec: str) -> str needs { std.sys.Fs } {
     let spec_abs = abs_path(cwd, stage_spec)
-    if !std.path.is_abs(stage_spec) && !path_is_file(spec_abs) {
+    if !std.path.is_abs(stage_spec) {
+        if path_is_file(spec_abs) {
+            return cwd.clone()
+        }
         let dir = cwd.clone()
         while true {
             if path_is_file(std.path.join(dir, stage_spec)) {
@@ -202,12 +208,23 @@ pub fn resolve_base_dir(cwd: str, stage_spec: str) -> str needs { std.sys.Fs } {
             dir = parent
         }
     }
-    let idx = spec_abs.find("/buck-out/") catch { NotFound { .. } => return cwd.clone() }
-    if idx > 0 {
-        let root = spec_abs[0..idx].clone()
-        if path_is_file(std.path.join(root, ".buckroot")) || path_is_file(std.path.join(root, ".buckconfig")) {
-            return root
+    let matched_root: Option<str> = .None
+    let search_start: u64 = 0
+    while search_start < spec_abs.len() {
+        let rel_idx = spec_abs[search_start..spec_abs.len()].find("/weld-out/gen/") catch {
+            NotFound { .. } => break
         }
+        let idx = search_start + rel_idx
+        if idx > 0 {
+            let root = spec_abs[0..idx].clone()
+            if path_is_file(std.path.join(root, "WELD")) {
+                matched_root = .Some(root)
+            }
+        }
+        search_start = idx + 14
+    }
+    if matched_root is .Some(root) {
+        return root
     }
     cwd.clone()
 }

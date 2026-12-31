@@ -98,7 +98,7 @@ pub fn check_core(source: str) -> Vec<Problem> {
 /// Whether only one of the build systems defines `name`.
 priv fn is_build_system_global(name: str) -> bool {
     match name {
-        "DefaultInfo" | "ExternalRunnerTestInfo" | "Label" | "OutputGroupInfo" | "RunInfo" | "attr" | "attrs" | "cmd_args" | "depset" | "json" | "module_extension" | "native" | "platform_common" | "provider" | "repository_rule" | "rule" | "struct" | "tag_class" | "transitive_set" => true
+        "DefaultInfo" | "ExternalRunnerTestInfo" | "Label" | "OutputGroupInfo" | "RunInfo" | "TestInfo" | "attr" | "attrs" | "cmd_args" | "depset" | "json" | "module_extension" | "native" | "platform_common" | "provider" | "repository_rule" | "rule" | "struct" | "tag_class" | "transitive_set" => true
         _ => false
     }
 }

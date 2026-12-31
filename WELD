@@ -1,0 +1,14 @@
+repo(
+    name = "rules_blood",
+    config = {
+        "blood": {
+            "wasm_ld": "@third_party//zig:wasm_ld",
+        },
+    },
+)
+
+git_dep(
+    name = "third_party",
+    url = "https://github.com/ravi-upadhyay-pi/third-party.git",
+    rev = "92c542fdbe9522e44592997d6224fbf957041b95",
+)

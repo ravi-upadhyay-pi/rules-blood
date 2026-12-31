@@ -45,28 +45,53 @@ test "parse_request splits positional args and optional double dash" {
     assert parse_request(["too", "short"]) is .None
 }
 
-test "resolve_base_dir locates Buck2 project root from nested subdir" {
+test "resolveBaseDir_weldOutSpec_locatesProjectRootFromNestedSubdir" {
     provide { std.sys.Host } {
+        // Arrange: nested subdirectory under a Weld project root with WELD and weld-out stage spec.
         let tmp = std.test.TempDir.with_prefix("blood_runner_root_")?
         let raw_root = tmp.path()
         defer std.test.TempDir.close_quiet(move tmp)
         let root = std.sys.Fs.resolve(raw_root)?
-
         let subdir = std.path.join(root, "sub/pkg")
-        let spec = std.path.join(root, "buck-out/v2/stage.tsv")
+        let spec = std.path.join(root, "weld-out/gen/stage.tsv")
         std.sys.Fs.make_dir_all(subdir)?
         std.sys.Fs.make_dir_all(parent_dir_or_dot(spec))?
-        std.sys.write_text(std.path.join(root, ".buckconfig"), "")?
+        std.sys.write_text(std.path.join(root, "WELD"), "")?
         std.sys.write_text(spec, "")?
-
-        // Absolute buck-out spec resolves project root even from a nested subdirectory.
-        assert resolve_base_dir(subdir, spec) == root
-        // Relative buck-out spec walks up to find the project root.
-        assert resolve_base_dir(subdir, "buck-out/v2/stage.tsv") == root
-        // Non-Buck2 specs keep the caller's cwd unchanged.
         let plain_spec = std.path.join(subdir, "stage.tsv")
         std.sys.write_text(plain_spec, "")?
-        assert resolve_base_dir(subdir, plain_spec) == subdir
+
+        // Act: resolve base dir for absolute, relative, and non-weld-out specs.
+        let from_abs = resolve_base_dir(subdir, spec)
+        let from_rel = resolve_base_dir(subdir, "weld-out/gen/stage.tsv")
+        let from_plain = resolve_base_dir(subdir, plain_spec)
+
+        // Assert: weld-out specs resolve project root while plain specs preserve cwd.
+        assert from_abs == root
+        assert from_rel == root
+        assert from_plain == subdir
+    }
+}
+
+test "resolveBaseDir_workspaceRoot_locatesWorkspaceRoot" {
+    provide { std.sys.Host } {
+        // Arrange: nested subdirectory under a workspace root with WELD.
+        let tmp = std.test.TempDir.with_prefix("blood_runner_ws_")?
+        let raw_root = tmp.path()
+        defer std.test.TempDir.close_quiet(move tmp)
+        let root = std.sys.Fs.resolve(raw_root)?
+        let subdir = std.path.join(root, "member/pkg")
+        let spec = std.path.join(root, "weld-out/gen/stage.tsv")
+        std.sys.Fs.make_dir_all(subdir)?
+        std.sys.Fs.make_dir_all(parent_dir_or_dot(spec))?
+        std.sys.write_text(std.path.join(root, "WELD"), "")?
+        std.sys.write_text(spec, "")?
+
+        // Act: resolve base dir from inside the workspace member.
+        let resolved = resolve_base_dir(subdir, spec)
+
+        // Assert: workspace root is detected from WELD.
+        assert resolved == root
     }
 }
 

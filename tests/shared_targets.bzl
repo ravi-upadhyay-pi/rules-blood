@@ -1,4 +1,4 @@
-"""Shared Blood target fixture evaluated identically by both `tests/BUCK` and `tests/BUILD.bazel`."""
+"""Shared Blood target fixture evaluated by `tests/BUILD`."""
 
 load("//starlark:pkgs.bzl", "FIRST_PARTY_PACKAGES")
 
@@ -18,7 +18,7 @@ def declare_shared_targets(
         blood_lint,
         blood_lint_fix,
         blood_check_test):
-    """Declares identical Blood test targets and per-package checks in Buck2 and Bazel."""
+    """Declares Blood test targets and per-package checks."""
     blood_binary(
         name = "starlark_purity",
         caps = ["Env", "Fs", "Stdio"],
