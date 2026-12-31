@@ -1,6 +1,6 @@
 """Weld test helper rule used by `tests/BUILD`."""
 
-load("//weld:toolchain.bzl", "DEFAULT_PATH")
+load("//rules:toolchain.bzl", "DEFAULT_PATH")
 
 def _run_test_impl(ctx):
     cmd = ctx._expand_cmd(

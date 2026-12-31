@@ -83,14 +83,14 @@ def blood_toolchain_download(
 def blood_toolchain_dep():
     """Returns the Blood toolchain dependency attribute for Weld rules.
 
-    Defaults to `@rules_blood//weld:blood` so downstream repositories need no local toolchain target.
+    Defaults to `@rules_blood//rules:blood` so downstream repositories need no local toolchain target.
     Set `config = {"blood": {"toolchain": "@repo//pkg:target"}}` (or `"@//pkg:target"`) in `WELD` to override it.
     """
     configured = read_root_config("blood", "toolchain", "")
     if configured:
         _check_repo_label("toolchain", configured)
     return attrs.toolchain_dep(
-        default = configured or "@rules_blood//weld:blood",
+        default = configured or "@rules_blood//rules:blood",
         providers = [BloodToolchainInfo],
     )
 

@@ -1,6 +1,6 @@
 load("//starlark:toolchain.bzl", "RUNNER_CAPS")
-load("//weld:defs.bzl", "blood_lint", "blood_test")
-load("//weld:toolchain.bzl", "blood_runner")
+load("//rules:defs.bzl", "blood_lint", "blood_test")
+load("//rules:toolchain.bzl", "blood_runner")
 
 export_file(
     name = "runner.blood",

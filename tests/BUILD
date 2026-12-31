@@ -1,4 +1,4 @@
-load("//weld:defs.bzl", "blood_binary", "blood_check_test", "blood_library", "blood_lint", "blood_lint_fix", "blood_test", "blood_wasm")
+load("//rules:defs.bzl", "blood_binary", "blood_check_test", "blood_library", "blood_lint", "blood_lint_fix", "blood_test", "blood_wasm")
 load(":lint_test_rules.bzl", "blood_lint_expect_fail")
 load(":run_test.bzl", "run_test")
 load(":shared_targets.bzl", "declare_shared_targets")
@@ -53,11 +53,11 @@ run_test(
         "--core",
         "starlark",
         "--adapter",
-        "weld",
+        "rules",
     ],
     data = [
         "//starlark:rules",
-        "//weld:rules",
+        "//rules:rules",
     ],
     tools = [":starlark_purity"],
 )

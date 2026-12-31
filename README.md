@@ -6,14 +6,14 @@ Weld build rules for the Blood programming language.
 
 `rules-blood` makes the Blood programming language a first-class citizen in hermetic, multi-language Weld workspaces. Managed compiler toolchains and idiomatic build rules (`blood_library`, `blood_binary`, `blood_test`, `blood_lint`, `blood_lint_fix`, `blood_wasm`, and `blood_check_test`) provide reproducible, fine-grained, cached builds for both native executables and WebAssembly targets.
 
-Build-system-agnostic Starlark logic lives in `starlark/` (compiler flags, generated manifests, source layout, releases, and the package catalog), backed by the thin Weld adapter in `weld/`.
+Build-system-agnostic Starlark logic lives in `starlark/` (compiler flags, generated manifests, source layout, releases, and the package catalog), backed by the thin Weld adapter in `rules/`.
 
 ## Architecture
 
 | Directory | Role |
 |---|---|
 | `starlark/` | Pure-Starlark core: compiler flags, generated manifests, source layout, releases, and the package catalog |
-| `weld/` | Weld adapter rules, default toolchain, and first-party package macros |
+| `rules/` | Weld adapter rules, default toolchain, and first-party package macros |
 | `pkgs/` | Public targets for Blood's first-party packages (`@rules_blood//pkgs:<name>`) and the `bproto` code generator |
 | `tools/` | The workspace-staging runner (`runner.blood`), bootstrapped directly with the downloaded Blood compiler |
 
@@ -49,7 +49,7 @@ On macOS, Apple's Clang cannot target WebAssembly. Install Homebrew's `llvm` and
 
 ## Setup
 
-`rules_blood` provides its own default Blood toolchain (`@rules_blood//weld:blood`), downloaded lazily using Weld's built-in platform constraints.
+`rules_blood` provides its own default Blood toolchain (`@rules_blood//rules:blood`), downloaded lazily using Weld's built-in platform constraints.
 
 1. Add `rules_blood` to `WELD`:
 
@@ -86,7 +86,7 @@ On macOS, Apple's Clang cannot target WebAssembly. Install Homebrew's `llvm` and
 
    ```starlark
    # toolchains/BUILD
-   load("@rules_blood//weld:toolchain.bzl", "blood_toolchain_download")
+   load("@rules_blood//rules:toolchain.bzl", "blood_toolchain_download")
 
    blood_toolchain_download(name = "blood", version = "0.0.22")
    ```
@@ -105,7 +105,7 @@ On macOS, Apple's Clang cannot target WebAssembly. Install Homebrew's `llvm` and
 ## Quick Start
 
 ```starlark
-load("@rules_blood//weld:defs.bzl", "blood_binary", "blood_library", "blood_test")
+load("@rules_blood//rules:defs.bzl", "blood_binary", "blood_library", "blood_test")
 
 blood_library(
     name = "greeter",
@@ -130,7 +130,7 @@ Each target defines one Blood package named after the target unless `package_nam
 
 ## Rules
 
-Load the rules from `@rules_blood//weld:defs.bzl`:
+Load the rules from `@rules_blood//rules:defs.bzl`:
 
 | Rule | Description |
 |---|---|
@@ -165,7 +165,7 @@ Valid capability names are `Clock`, `Db`, `Env`, `Fs`, `Net`, `Process`, `Random
 ## Linting
 
 ```starlark
-load("@rules_blood//weld:defs.bzl", "blood_lint", "blood_lint_fix")
+load("@rules_blood//rules:defs.bzl", "blood_lint", "blood_lint_fix")
 
 blood_lint(
     name = "hello_lint",
@@ -192,7 +192,7 @@ weld run //my_app:hello_lint_fix -- --dry-run
 ## WebAssembly
 
 ```starlark
-load("@rules_blood//weld:defs.bzl", "blood_wasm")
+load("@rules_blood//rules:defs.bzl", "blood_wasm")
 
 blood_wasm(
     name = "app",
@@ -209,7 +209,7 @@ Use `cpu = "-mno-simd128"` to disable WASM SIMD for older browsers, or `cpu = "g
 Depend on Blood's first-party packages directly as `@rules_blood//pkgs:<name>`. Sources are downloaded once via `http_archive` and filtered lazily via `ctx.actions.filtered_dir`:
 
 ```starlark
-load("@rules_blood//weld:defs.bzl", "blood_binary")
+load("@rules_blood//rules:defs.bzl", "blood_binary")
 
 blood_binary(
     name = "server",

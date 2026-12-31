@@ -2,7 +2,7 @@
 
 load("//starlark:package.bzl", "render_package_blood", "render_workspace_blood", "stage_files")
 load("//starlark:targets.bzl", "lint_args", "runner_args")
-load("//weld:toolchain.bzl", "BloodToolchainInfo", "blood_toolchain_dep", "toolchain_env")
+load("//rules:toolchain.bzl", "BloodToolchainInfo", "blood_toolchain_dep", "toolchain_env")
 
 def _blood_lint_expect_fail_impl(ctx):
     pkg_name = ctx.attrs.package_name or ctx.label.name
