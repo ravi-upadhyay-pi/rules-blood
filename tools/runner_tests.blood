@@ -181,3 +181,233 @@ test "stage_workspace dereferences file and directory symlinks" {
         assert std.sys.Fs.read_text(staged_alias)? == "real-file"
     }
 }
+
+test "normalizeIrManifest_sandboxPrefix_stripsPrefix" {
+    // Arrange: manifest containing an ephemeral workspace-prefixed cc-path.
+    let manifest = "schema: b2.seed.ir.v1\ncc-path: /tmp/work/tools/clang-19\n0000-entry.ll 10 abc\n"
+
+    // Act: normalize against the workspace base directory.
+    let normalized = normalize_ir_manifest(manifest, "/tmp/work/")
+
+    // Assert: the base directory prefix is stripped while preserving trailing newline.
+    assert normalized == .Some("schema: b2.seed.ir.v1\ncc-path: tools/clang-19\n0000-entry.ll 10 abc\n")
+}
+
+test "normalizeIrManifest_relativeCcPath_returnsNone" {
+    // Arrange: manifest with a bare compiler name.
+    let manifest = "schema: b2.seed.ir.v1\ncc-path: clang-19\n0000-entry.ll 10 abc\n"
+
+    // Act: normalize against a workspace directory.
+    let normalized = normalize_ir_manifest(manifest, "/tmp/work")
+
+    // Assert: no rewrite is needed.
+    assert normalized is .None
+}
+
+test "buildDiscoverManifest_coneAndFallback_mapsCases" {
+    // Arrange: receipt with one cone-backed case and one empty-cone case.
+    let receipt = BloodTestReceipt {
+        ok: true,
+        choices: [
+            BloodTestChoice { name: "pkg.alpha", cone: "abc123" },
+            BloodTestChoice { name: "pkg.beta", cone: "" },
+        ],
+    }
+
+    // Act: translate receipt into a Weld discovery manifest.
+    let manifest = build_discover_manifest(receipt, ["a.blood", "b.blood"]) catch { _ => { assert false; return } }
+
+    // Assert: cone cases use empty inputs while empty cones fall back to uncovered inputs.
+    assert manifest.cases.len() == 2
+    assert manifest.cases[0].id == "pkg.alpha"
+    assert manifest.cases[0].fingerprint == "cone:abc123"
+    assert manifest.cases[0].inputs.is_empty()
+    assert manifest.cases[1].id == "pkg.beta"
+    assert manifest.cases[1].fingerprint == "uncovered"
+    assert manifest.cases[1].inputs == ["a.blood", "b.blood"]
+}
+
+test "buildDiscoverManifest_duplicateName_fails" {
+    // Arrange: receipt containing duplicate test names.
+    let receipt = BloodTestReceipt {
+        ok: true,
+        choices: [
+            BloodTestChoice { name: "pkg.dup", cone: "1" },
+            BloodTestChoice { name: "pkg.dup", cone: "2" },
+        ],
+    }
+
+    // Act: attempt to build discovery manifest.
+    let res = try build_discover_manifest(receipt, [])
+
+    // Assert: duplicate names are rejected.
+    assert res.is_err()
+}
+
+test "buildBatchReport_mixedOutcomesAndExtraChoice_filtersToRequested" {
+    // Arrange: request asks for four cases while receipt returns five including an extra dot-suffix test.
+    let request = WeldBatchRequest {
+        cases: [
+            WeldRequestCase { id: "pkg.pass" },
+            WeldRequestCase { id: "pkg.fail" },
+            WeldRequestCase { id: "pkg.refused" },
+            WeldRequestCase { id: "pkg.missing" },
+        ],
+    }
+    let receipt = BloodTestReceipt {
+        ok: false,
+        choices: [
+            BloodTestChoice {
+                name: "pkg.pass",
+                cases: 1,
+                observation: .Some(BloodTestObservation { stop: "Complete", ran: 1, stdout: "ok" }),
+            },
+            BloodTestChoice {
+                name: "pkg.pass.extra",
+                cases: 1,
+                observation: .Some(BloodTestObservation { stop: "Failed", ran: 1, detail: "ignored" }),
+            },
+            BloodTestChoice {
+                name: "pkg.fail",
+                cases: 1,
+                observation: .Some(BloodTestObservation { stop: "Failed", ran: 1, detail: "boom" }),
+            },
+            BloodTestChoice {
+                name: "pkg.refused",
+                refusal: "type mismatch",
+            },
+        ],
+        slowest: [
+            BloodTestSlowest { name: "pkg.pass", elapsed_ms: 4 },
+            BloodTestSlowest { name: "pkg.fail", elapsed_ms: 9 },
+        ],
+    }
+
+    // Act: convert receipt into a Weld batch report.
+    let (report, any_fail) = build_batch_report(request, receipt, "child stderr")
+
+    // Assert: only requested cases appear with exact outcomes, diagnostics, and timings.
+    assert any_fail
+    assert report.results.len() == 4
+    assert report.results[0].id == "pkg.pass"
+    assert report.results[0].outcome == "pass"
+    assert report.results[0].stdout == "ok"
+    assert report.results[0].duration_ms == 4
+    assert report.results[1].id == "pkg.fail"
+    assert report.results[1].outcome == "fail"
+    assert report.results[1].diagnostics == "boom"
+    assert report.results[1].duration_ms == 9
+    assert report.results[2].id == "pkg.refused"
+    assert report.results[2].outcome == "fail"
+    assert report.results[2].diagnostics == "type mismatch"
+    assert report.results[3].id == "pkg.missing"
+    assert report.results[3].outcome == "fail"
+    assert report.results[3].diagnostics.contains("not returned")
+}
+
+test "buildBatchReport_topLevelRefusalsAndNotices_populatesDiagnostics" {
+    // Arrange: request asks for a missing case, a no-observation case, and a notice-only fallback case.
+    let request = WeldBatchRequest {
+        cases: [
+            WeldRequestCase { id: "pkg.missing_refused" },
+            WeldRequestCase { id: "pkg.no_obs_refused" },
+            WeldRequestCase { id: "pkg.notice_only" },
+        ],
+    }
+    let receipt = BloodTestReceipt {
+        ok: false,
+        choices: [
+            BloodTestChoice { name: "pkg.no_obs_refused" },
+            BloodTestChoice { name: "pkg.notice_only" },
+        ],
+        refusals: [
+            BloodTestRefusal { name: "pkg.missing_refused", why: "missing refusal" },
+            BloodTestRefusal { name: "pkg.no_obs_refused", why: "no-obs refusal" },
+        ],
+        notices: [
+            BloodTestNotice { severity: "error", message: "compile aborted" },
+        ],
+    }
+
+    // Act: build the batch report.
+    let (report, any_fail) = build_batch_report(request, receipt, "")
+
+    // Assert: matching refusal reasons win before falling back to top-level receipt errors.
+    assert any_fail
+    assert report.results.len() == 3
+    assert report.results[0].diagnostics == "missing refusal"
+    assert report.results[1].diagnostics == "no-obs refusal"
+    assert report.results[2].diagnostics.contains("error: compile aborted")
+}
+
+test "batchExitCode_unrequestedExactSuffixFailure_returnsZeroWithPassReport" {
+    // Arrange: requested case passes while an unrequested dot-suffix choice fails with child exit 1.
+    let request = WeldBatchRequest {
+        cases: [WeldRequestCase { id: "pkg.pass" }],
+    }
+    let receipt = BloodTestReceipt {
+        ok: false,
+        choices: [
+            BloodTestChoice {
+                name: "pkg.pass",
+                cases: 1,
+                observation: .Some(BloodTestObservation { stop: "Complete", ran: 1 }),
+            },
+            BloodTestChoice {
+                name: "pkg.pass.sub",
+                cases: 1,
+                observation: .Some(BloodTestObservation { stop: "Failed", ran: 1, detail: "sub fail" }),
+            },
+        ],
+    }
+
+    // Act: build the batch report and compute the batch exit code.
+    let (report, any_fail) = build_batch_report(request, receipt, "")
+    let exit_code = batch_exit_code(request, receipt, any_fail, 1)
+
+    // Assert: runner writes an all-pass report for the requested case and exits 0.
+    assert !any_fail
+    assert exit_code == .Some(0)
+    assert report.results.len() == 1
+    assert report.results[0].id == "pkg.pass"
+    assert report.results[0].outcome == "pass"
+}
+
+test "batchExitCode_unexpectedChildCrash_omitsReport" {
+    // Arrange: requested case passed in the receipt, no unrequested failures, but child exited 2.
+    let request = WeldBatchRequest {
+        cases: [WeldRequestCase { id: "pkg.pass" }],
+    }
+    let receipt = BloodTestReceipt {
+        ok: true,
+        choices: [
+            BloodTestChoice {
+                name: "pkg.pass",
+                cases: 1,
+                observation: .Some(BloodTestObservation { stop: "Complete", ran: 1 }),
+            },
+        ],
+    }
+
+    // Act: compute the batch exit code for an unexpected child exit code.
+    let exit_code = batch_exit_code(request, receipt, false, 2)
+
+    // Assert: no report is emitted when the child exited unexpectedly.
+    assert exit_code is .None
+}
+
+test "decodeTestReceipt_unknownFutureFields_decodesCleanly" {
+    // Arrange: receipt JSON with extra fields from a future Blood release.
+    let payload = """
+{"ok":true,"future_flag":42,"choices":[{"name":"pkg.t","cone":"c1","extra_nested":{"x":1},"observation":null}],"slowest":[],"future_list":[1,2]}
+"""
+
+    // Act: decode into BloodTestReceipt.
+    let receipt = std.json.decode<BloodTestReceipt>(payload) catch { _ => { assert false; return } }
+
+    // Assert: known fields decode and unknown fields are ignored.
+    assert receipt.ok
+    assert receipt.choices.len() == 1
+    assert receipt.choices[0].name == "pkg.t"
+    assert receipt.choices[0].cone == "c1"
+}

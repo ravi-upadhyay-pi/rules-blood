@@ -14,9 +14,17 @@ def is_library_emit(emit):
     """Returns True when `emit` produces a library artifact rather than an executable."""
     return emit in LIBRARY_EMITS
 
+def is_ir_emit(emit):
+    """Returns True when `emit` produces a sharded LLVM IR directory."""
+    return emit == "ir"
+
 def is_native_executable(target, emit):
     """Returns True when the target produces a runnable host executable."""
     return (not target) and emit in EXECUTABLE_EMITS
+
+def can_use_sharded_ir(target, emit, release, any_allow_ffi):
+    """Returns True when a release native executable can compile via sharded LLVM IR."""
+    return bool(release) and is_native_executable(target, emit) and not bool(any_allow_ffi)
 
 def default_output_name(name, target = "", out = ""):
     """Returns the output artifact filename for a Blood binary or WASM target."""
@@ -57,6 +65,8 @@ def build_compiler_args(pkg_name, entry = "", target = "", emit = "", release = 
         args.extend(["--emit", emit])
     if release:
         args.append("--release")
+    elif is_native_executable(target, emit):
+        args.append("--dev")
     return args
 
 def cpu_env(cpu):

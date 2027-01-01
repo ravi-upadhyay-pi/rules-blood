@@ -1,6 +1,12 @@
 """Unit tests for the build-system-agnostic pure-Starlark core (`//starlark`)."""
 
 load(
+    "//starlark:ir_manifest.bzl",
+    "parse_ir_manifest",
+    "rewrite_native_cflags",
+    "sharded_ir_link_flags",
+)
+load(
     "//starlark:package.bzl",
     "VALID_CAPS",
     "dedupe_packages",
@@ -23,8 +29,10 @@ load(
     "TARGET_WASM32",
     "build_compiler_args",
     "build_entry",
+    "can_use_sharded_ir",
     "default_output_name",
     "effective_allow_ffi",
+    "is_ir_emit",
     "is_library_emit",
     "is_native_executable",
     "is_wasm_target",
@@ -86,6 +94,13 @@ def _test_targets():
     _assert_eq(is_native_executable("", ""), True, "is_native_executable_default")
     _assert_eq(is_native_executable(TARGET_WASM32, "cdylib"), False, "is_native_executable_wasm")
     _assert_eq(is_native_executable("", "ir"), False, "is_native_executable_ir")
+    _assert_eq(is_ir_emit("ir"), True, "is_ir_emit_true")
+    _assert_eq(is_ir_emit("exe"), False, "is_ir_emit_false")
+    _assert_eq(can_use_sharded_ir("", "", True, False), True, "can_use_sharded_ir_release_native")
+    _assert_eq(can_use_sharded_ir("", "", False, False), False, "can_use_sharded_ir_dev_false")
+    _assert_eq(can_use_sharded_ir("", "", True, True), False, "can_use_sharded_ir_ffi_false")
+    _assert_eq(can_use_sharded_ir("", "ir", True, False), False, "can_use_sharded_ir_ir_false")
+    _assert_eq(can_use_sharded_ir(TARGET_WASM32, "cdylib", True, False), False, "can_use_sharded_ir_wasm_false")
     _assert_eq(default_output_name("app", target = TARGET_WASM32), "app.wasm", "default_output_name_wasm")
     _assert_eq(default_output_name("app", target = TARGET_WASM32, out = "custom.wasm"), "custom.wasm", "default_output_name_override")
     _assert_eq(manifest_entry("app"), "app.main", "manifest_entry_exe")
@@ -99,6 +114,36 @@ def _test_targets():
         build_compiler_args("app", target = TARGET_WASM32, emit = "cdylib", release = True),
         ["app", "--target", "wasm32-unknown-unknown", "--emit", "cdylib", "--release"],
         "build_compiler_args_wasm_release",
+    )
+    _assert_eq(
+        build_compiler_args("app", target = TARGET_WASM32, emit = "cdylib", release = False),
+        ["app", "--target", "wasm32-unknown-unknown", "--emit", "cdylib"],
+        "build_compiler_args_wasm_dev_no_flag",
+    )
+    _assert_eq(
+        build_compiler_args("app", release = False),
+        ["app.main", "--dev"],
+        "build_compiler_args_native_dev",
+    )
+    _assert_eq(
+        build_compiler_args("app", release = True),
+        ["app.main", "--release"],
+        "build_compiler_args_native_release",
+    )
+    _assert_eq(
+        build_compiler_args("app", emit = "ir", release = False),
+        ["app.main", "--emit", "ir"],
+        "build_compiler_args_ir_no_dev",
+    )
+    _assert_eq(
+        build_compiler_args("app", emit = "cdylib", release = False),
+        ["app", "--emit", "cdylib"],
+        "build_compiler_args_cdylib_no_dev",
+    )
+    _assert_eq(
+        build_compiler_args("app", emit = "staticlib", release = False),
+        ["app", "--emit", "staticlib"],
+        "build_compiler_args_staticlib_no_dev",
     )
     _assert_eq(
         runner_args("blood", "sysroot.k2", "stage.tsv", "build", "app.wasm", extra_args = ["app"]),
@@ -233,9 +278,101 @@ def _test_pkgs():
     _assert_eq(FIRST_PARTY_PACKAGES["grpc"]["deps"], ["http", "proto"], "grpc_deps")
     _assert_eq(FIRST_PARTY_PACKAGES["proto_gen"]["package_name"], "proto.gen", "proto_gen_package_name")
 
+def _test_ir_manifest():
+    manifest_text = """\
+schema: b2.seed.ir.v1
+entry: app.main
+target: x86_64-unknown-linux-gnu
+cc-path: clang-19
+cflags: -O3 -fPIC
+future-header: ignored
+native-cflags: -O2 -Inative
+native-src: native/rt.c 123 abc123
+0000-const_shard_0.ll 100 hash0
+0001-entry.ll 200 hash1
+"""
+    parsed = parse_ir_manifest(manifest_text)
+    _assert_eq(parsed["schema"], "b2.seed.ir.v1", "ir_manifest_schema")
+    _assert_eq(parsed["target"], "x86_64-unknown-linux-gnu", "ir_manifest_target")
+    _assert_eq(parsed["cc_path"], "clang-19", "ir_manifest_cc_path")
+    _assert_eq(parsed["cflags"], ["-O3", "-fPIC"], "ir_manifest_cflags")
+    _assert_eq(
+        parsed["shards"],
+        [
+            {"file": "0000-const_shard_0.ll", "stem": "const_shard_0", "sha256": "hash0"},
+            {"file": "0001-entry.ll", "stem": "entry", "sha256": "hash1"},
+        ],
+        "ir_manifest_shards",
+    )
+    _assert_eq(
+        parsed["native_sources"],
+        [{"path": "native/rt.c", "cflags": ["-O2", "-Inative"]}],
+        "ir_manifest_native_sources",
+    )
+    _assert_eq(
+        sharded_ir_link_flags("x86_64-unknown-linux-gnu", ["-O3"]),
+        {
+            "pre": ["-Wl,--gc-sections", "-Wl,--build-id=none", "-Wl,-z,relro,-z,now", "-Wl,-s"],
+            "post": ["-Wl,--push-state", "-Wl,--as-needed", "-lm", "-ldl", "-lpthread", "-Wl,--pop-state"],
+        },
+        "ir_link_flags_linux_gnu",
+    )
+    _assert_eq(
+        sharded_ir_link_flags("x86_64-unknown-linux-musl", ["-O3"]),
+        {
+            "pre": ["-Wl,--gc-sections", "-Wl,--build-id=none", "-Wl,-z,relro,-z,now", "-Wl,-s"],
+            "post": ["-Wl,--push-state", "-Wl,--as-needed", "-lm", "-Wl,--pop-state"],
+        },
+        "ir_link_flags_linux_musl",
+    )
+    _assert_eq(
+        sharded_ir_link_flags("arm64-apple-darwin", ["--target=arm64-apple-macosx15.0"]),
+        {
+            "pre": ["--target=arm64-apple-macosx15.0", "-Wl,-dead_strip", "-Wl,-x"],
+            "post": ["-lm"],
+        },
+        "ir_link_flags_macos",
+    )
+    _assert_eq(
+        sharded_ir_link_flags("unknown-os", []),
+        {"pre": [], "post": ["-lm"]},
+        "ir_link_flags_default",
+    )
+    empty_headers_manifest = """\
+schema: b2.seed.ir.v1
+cc-path:
+cflags:
+future-empty:
+native-cflags: -O2 -Inative
+native-src: native/rt.c 10 aaa
+native-cflags:
+native-src: native/plain.c 20 bbb
+0000-entry.ll 100 hash0
+"""
+    parsed_empty = parse_ir_manifest(empty_headers_manifest)
+    _assert_eq(parsed_empty["cc_path"], "", "ir_manifest_empty_cc_path")
+    _assert_eq(parsed_empty["cflags"], [], "ir_manifest_empty_cflags")
+    _assert_eq(
+        parsed_empty["native_sources"],
+        [
+            {"path": "native/rt.c", "cflags": ["-O2", "-Inative"]},
+            {"path": "native/plain.c", "cflags": []},
+        ],
+        "ir_manifest_empty_native_cflags_reset",
+    )
+    _assert_eq(
+        rewrite_native_cflags(
+            ["-O2", "-Inative", "-Inative/inc", "-I", "native", "-I", "native/sub", "-I", "/usr/include", "-I"],
+            lambda path: "<{}>".format(path),
+        ),
+        ["-O2", "<native>", "<native/inc>", "<native>", "<native/sub>", "-I", "/usr/include", "-I"],
+        "rewrite_native_cflags_single_and_split_tokens",
+    )
+
 def check_starlark_core():
     """Fails if any assertion does not hold. Called while loading `tests/`."""
     _test_toolchain()
     _test_targets()
     _test_package()
     _test_pkgs()
+    _test_ir_manifest()

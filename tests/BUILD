@@ -68,6 +68,12 @@ run_test(
     tools = [":hello_bin"],
 )
 
+run_test(
+    name = "binary_release_test",
+    command = ["$(location :hello_bin_release)"],
+    tools = [":hello_bin_release"],
+)
+
 # Verify `blood_test` exposes `RunInfo` so targets can also be executed via `weld run`.
 run_test(
     name = "runnable_test_check",

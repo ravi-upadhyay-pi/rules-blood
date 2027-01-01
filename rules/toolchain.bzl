@@ -21,6 +21,7 @@ BloodToolchainInfo = provider(
     fields = [
         "blood",
         "cc",
+        "cc_outputs",
         "runner",
         "std_store",
         "sysroot",
@@ -188,6 +189,7 @@ def _blood_compiler_impl(ctx):
         BloodToolchainInfo(
             blood = ctx.attrs.blood,
             cc = cc,
+            cc_outputs = list(ctx.attrs.cc_dep[DefaultInfo].default_outputs) if (not ctx.attrs.cc and ctx.attrs.cc_dep != None) else [],
             runner = runner,
             std_store = ctx.attrs.std_store,
             sysroot = ctx.attrs.sysroot,

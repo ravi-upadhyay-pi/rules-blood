@@ -53,6 +53,21 @@ def declare_shared_targets(
         srcs = ["hello_bin.blood"],
         deps = [":smoke"],
     )
+    blood_binary(
+        name = "hello_bin_release",
+        package_name = "hello_bin",
+        release = True,
+        srcs = ["hello_bin.blood"],
+        deps = [":smoke"],
+    )
+    blood_binary(
+        name = "hello_ir",
+        emit = "ir",
+        package_name = "hello_bin",
+        release = True,
+        srcs = ["hello_bin.blood"],
+        deps = [":smoke"],
+    )
     blood_test(
         name = "smoke_test",
         srcs = ["smoke.blood"],

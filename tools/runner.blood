@@ -8,7 +8,7 @@ namespace blood_runner
 //   blood-runner <blood_bin> <sysroot_k2> <stage_spec> <mode> <out_or_stamp> [--package-dir <rel>] [--cc <path>] [-- <extra_args...>]
 //
 // <stage_spec> lines have the form: <src_path>\t<dst_rel_path>
-// <mode> is one of: check | build | test | lint | lint-fix
+// <mode> is one of: check | build | test | test-discover | test-batch | lint | lint-fix
 
 const EXEC_MODE_MASK: u16 = 0x49
 const DIR_MODE_PRIVATE: u32 = 0x1c0
@@ -334,14 +334,499 @@ priv fn cleanup_dir(path: str) needs { std.sys.Fs, std.sys.Stdio } {
     }
 }
 
-priv struct RunnerError {
-    code: u8
-    message: str
+/// Diagnostic notice emitted inside a Blood test JSON receipt.
+@derive(std.Json)
+pub struct BloodTestNotice {
+    pub severity: str = ""
+    pub message: str = ""
+}
+
+/// Refusal emitted inside a Blood test JSON receipt when a test fails to compile or run.
+@derive(std.Json)
+pub struct BloodTestRefusal {
+    pub name: str = ""
+    pub why: str = ""
+}
+
+/// Execution summary for one test case inside a Blood test JSON receipt.
+@derive(std.Json)
+pub struct BloodTestObservation {
+    pub stop: str = ""
+    pub ran: u64 = 0
+    pub detail: str = ""
+    pub stdout: str = ""
+    pub stderr: str = ""
+    pub rerun: str = ""
+}
+
+/// One discovered or executed test entry in a Blood test JSON receipt.
+@derive(std.Json)
+pub struct BloodTestChoice {
+    pub name: str = ""
+    pub cone: str = ""
+    pub cases: u64 = 0
+    pub refusal: str = ""
+    pub observation: Option<BloodTestObservation> = .None
+}
+
+/// Per-test wall-clock timing emitted when `--slowest` is requested.
+@derive(std.Json)
+pub struct BloodTestSlowest {
+    pub name: str = ""
+    pub elapsed_ms: u64 = 0
+}
+
+/// Subset of the `blood test --json` receipt consumed by Weld's mapped test runner.
+@derive(std.Json)
+pub struct BloodTestReceipt {
+    pub ok: bool = false
+    pub exit_code: u64 = 0
+    pub choices: Vec<BloodTestChoice> = []
+    pub refusals: Vec<BloodTestRefusal> = []
+    pub notices: Vec<BloodTestNotice> = []
+    pub slowest: Vec<BloodTestSlowest> = []
+}
+
+/// Single test case entry written to `WELD_MANIFEST`.
+@derive(std.Json)
+pub struct WeldManifestCase {
+    pub id: str
+    pub fingerprint: str
+    pub inputs: Vec<str>
+}
+
+/// Test discovery manifest written to `WELD_MANIFEST`.
+@derive(std.Json)
+pub struct WeldManifest {
+    pub cases: Vec<WeldManifestCase>
+}
+
+/// Single requested test case read from `WELD_REQUEST`.
+@derive(std.Json)
+pub struct WeldRequestCase {
+    pub id: str
+    pub fingerprint: str = ""
+}
+
+/// Batch execution request read from `WELD_REQUEST`.
+@derive(std.Json)
+pub struct WeldBatchRequest {
+    pub cases: Vec<WeldRequestCase>
+}
+
+/// Per-case outcome written to `WELD_REPORT`.
+@derive(std.Json)
+pub struct WeldReportEntry {
+    pub id: str
+    pub outcome: str
+    pub diagnostics: str
+    pub stdout: str
+    pub stderr: str
+    pub duration_ms: u64
+}
+
+/// Batch execution report written to `WELD_REPORT`.
+@derive(std.Json)
+pub struct WeldBatchReport {
+    pub results: Vec<WeldReportEntry>
+}
+
+/// Error surfaced by `blood-runner` with an explicit process exit code.
+pub struct RunnerError {
+    pub code: u8
+    pub message: str
+}
+
+/// Builds a Weld discovery manifest from a Blood test receipt, rejecting empty or duplicate test names.
+/// Uses `cone:<hash>` when Blood reports a semantic cone, else falls back to `uncovered` with `fallback_inputs`.
+pub fn build_discover_manifest(receipt: BloodTestReceipt, fallback_inputs: [str]) -> WeldManifest fails { RunnerError } {
+    let seen: Set<str> = Set.new()
+    let cases: Vec<WeldManifestCase> = []
+    for choice in receipt.choices {
+        if choice.name.is_empty() {
+            fail RunnerError { code: 2, message: "rules_blood: test receipt contained an empty test name" }
+        }
+        if !seen.insert(choice.name.clone()) {
+            fail RunnerError { code: 2, message: "rules_blood: duplicate test name ${choice.name}" }
+        }
+        if !choice.cone.is_empty() {
+            cases.push(WeldManifestCase {
+                id: choice.name.clone(),
+                fingerprint: "cone:${choice.cone}",
+                inputs: [],
+            })
+        } else {
+            cases.push(WeldManifestCase {
+                id: choice.name.clone(),
+                fingerprint: "uncovered",
+                inputs: clone_vec(fallback_inputs),
+            })
+        }
+    }
+    WeldManifest { cases }
+}
+
+/// Builds a Weld batch report strictly for `request.cases`, ignoring any extra choices returned by Blood `--exact`.
+/// Returns `(report, any_fail)`.
+pub fn build_batch_report(request: WeldBatchRequest, receipt: BloodTestReceipt, child_stderr: str) -> (WeldBatchReport, bool) {
+    let choice_indices: Map<str, u64> = Map.new()
+    for i in 0..receipt.choices.len() {
+        choice_indices.insert(receipt.choices[i].name.clone(), i)
+    }
+    let elapsed_by_name: Map<str, u64> = Map.new()
+    for entry in receipt.slowest {
+        elapsed_by_name.insert(entry.name.clone(), entry.elapsed_ms)
+    }
+    let refusals_by_name: Map<str, str> = Map.new()
+    for refusal in receipt.refusals {
+        if !refusal.name.is_empty() && !refusal.why.is_empty() {
+            refusals_by_name.insert(refusal.name.clone(), refusal.why.clone())
+        }
+    }
+    let top_level_errors = format_top_level_errors(receipt)
+    let results: Vec<WeldReportEntry> = []
+    let any_fail = false
+    for req_case in request.cases {
+        let duration_ms = elapsed_by_name.lookup(req_case.id) ?? 0
+        let .Some(idx) = choice_indices.lookup(req_case.id) else {
+            any_fail = true
+            results.push(WeldReportEntry {
+                id: req_case.id.clone(),
+                outcome: "fail",
+                diagnostics: missing_diagnostics(req_case.id, refusals_by_name, top_level_errors, "test was not returned by blood test receipt"),
+                stdout: "",
+                stderr: child_stderr.clone(),
+                duration_ms,
+            })
+            continue
+        }
+        let choice = receipt.choices[idx]
+        if !choice.refusal.is_empty() {
+            any_fail = true
+            results.push(WeldReportEntry {
+                id: req_case.id.clone(),
+                outcome: "fail",
+                diagnostics: choice.refusal.clone(),
+                stdout: "",
+                stderr: child_stderr.clone(),
+                duration_ms,
+            })
+            continue
+        }
+        let .Some(obs) = choice.observation else {
+            any_fail = true
+            results.push(WeldReportEntry {
+                id: req_case.id.clone(),
+                outcome: "fail",
+                diagnostics: missing_diagnostics(req_case.id, refusals_by_name, top_level_errors, "test receipt had no observation"),
+                stdout: "",
+                stderr: child_stderr.clone(),
+                duration_ms,
+            })
+            continue
+        }
+        let passed = observation_passed(choice, obs)
+        if !passed { any_fail = true }
+        let diagnostics = if passed {
+            ""
+        } else if !obs.detail.is_empty() {
+            obs.detail.clone()
+        } else if !obs.stop.is_empty() {
+            "test stopped with ${obs.stop} (ran ${obs.ran}/${choice.cases})"
+        } else {
+            "test failed"
+        }
+        let stderr = if !obs.stderr.is_empty() {
+            obs.stderr.clone()
+        } else if !passed {
+            child_stderr.clone()
+        } else {
+            ""
+        }
+        results.push(WeldReportEntry {
+            id: req_case.id.clone(),
+            outcome: if passed { "pass" } else { "fail" },
+            diagnostics,
+            stdout: obs.stdout.clone(),
+            stderr,
+            duration_ms,
+        })
+    }
+    (WeldBatchReport { results }, any_fail)
+}
+
+/// Decides whether `test-batch` should write the report and which exit code to return.
+/// Returns `.None` on unexpected child failures where writing a report would violate the map protocol.
+pub fn batch_exit_code(request: WeldBatchRequest, receipt: BloodTestReceipt, any_fail: bool, child_rc: u8) -> Option<u8> {
+    if any_fail { return .Some(1) }
+    if child_rc == 0 { return .Some(0) }
+    if child_rc == 1 && has_unrequested_failure(receipt, request.cases) {
+        return .Some(0)
+    }
+    .None
+}
+
+/// Strips a leading `<base_dir>/` prefix from `cc-path:` lines in an emitted IR `MANIFEST.txt`.
+/// Returns `.None` when no line requires normalization.
+pub fn normalize_ir_manifest(text: str, base_dir: str) -> Option<str> {
+    let trimmed_base = base_dir.clone()
+    while trimmed_base.len() > 1 && trimmed_base.ends_with("/") {
+        trimmed_base = trimmed_base[0..(trimmed_base.len() - 1)].clone()
+    }
+    if trimmed_base.is_empty() || trimmed_base == "/" { return .None }
+    let prefix = "cc-path: $trimmed_base/"
+    let replacement = "cc-path: "
+    let changed = false
+    let lines: Vec<str> = []
+    for line in text.lines() {
+        if line.starts_with(prefix) {
+            changed = true
+            let updated = replacement.clone()
+            updated.push(line[prefix.len()..line.len()])
+            lines.push(updated)
+        } else {
+            lines.push(line.clone())
+        }
+    }
+    if !changed { return .None }
+    let joined = std.text.join(lines, "\n")
+    if text.ends_with("\n") {
+        joined.push("\n")
+    }
+    .Some(joined)
+}
+
+priv fn clone_vec(items: [str]) -> Vec<str> {
+    let cloned: Vec<str> = []
+    for item in items { cloned.push(item.clone()) }
+    cloned
+}
+
+priv fn is_supported_mode(mode: str) -> bool {
+    match mode {
+        "check" | "build" | "test" | "test-discover" | "test-batch" | "lint" | "lint-fix" => true
+        _ => false
+    }
+}
+
+priv fn collect_fallback_inputs(spec_abs: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let spec_text = std.sys.Fs.read_text(spec_abs)?
+    let seen: Set<str> = Set.new()
+    let inputs: Vec<str> = []
+    for line in spec_text.lines() {
+        let .Some(pair) = parse_tsv_line(line) else { continue }
+        if std.path.is_abs(pair.0) { continue }
+        if seen.insert(pair.0.clone()) {
+            inputs.push(pair.0)
+        }
+    }
+    inputs.sort()
+    inputs
+}
+
+priv fn observation_passed(choice: BloodTestChoice, obs: BloodTestObservation) -> bool {
+    obs.stop == "Complete" && (choice.cases == 0 || obs.ran == choice.cases)
+}
+
+priv fn choice_passed(choice: BloodTestChoice) -> bool {
+    if !choice.refusal.is_empty() { return false }
+    let .Some(obs) = choice.observation else { return false }
+    observation_passed(choice, obs)
+}
+
+priv fn has_unrequested_failure(receipt: BloodTestReceipt, requested_cases: [WeldRequestCase]) -> bool {
+    let requested: Set<str> = Set.new()
+    for req_case in requested_cases {
+        requested.insert(req_case.id.clone())
+    }
+    for choice in receipt.choices {
+        if !requested.contains(choice.name) && !choice_passed(choice) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn missing_diagnostics(
+    name: str,
+    refusals_by_name: Map<str, str>,
+    top_level_errors: str,
+    fallback: str,
+) -> str {
+    if refusals_by_name.lookup(name) is .Some(why) {
+        return why.clone()
+    }
+    if !top_level_errors.is_empty() {
+        return top_level_errors.clone()
+    }
+    fallback.clone()
+}
+
+priv fn collect_top_level_error_lines(receipt: BloodTestReceipt) -> Vec<str> {
+    let lines: Vec<str> = []
+    for notice in receipt.notices {
+        if !notice.message.is_empty() {
+            lines.push(if notice.severity.is_empty() { notice.message.clone() } else { "${notice.severity}: ${notice.message}" })
+        }
+    }
+    for refusal in receipt.refusals {
+        if !refusal.why.is_empty() {
+            lines.push(if refusal.name.is_empty() { refusal.why.clone() } else { "${refusal.name}: ${refusal.why}" })
+        }
+    }
+    lines
+}
+
+priv fn format_top_level_errors(receipt: BloodTestReceipt) -> str {
+    std.text.join(collect_top_level_error_lines(receipt), "\n")
+}
+
+priv fn format_receipt_errors(receipt: BloodTestReceipt) -> str {
+    let lines = collect_top_level_error_lines(receipt)
+    for choice in receipt.choices {
+        if !choice.refusal.is_empty() {
+            lines.push("${choice.name}: ${choice.refusal}")
+        }
+    }
+    std.text.join(lines, "\n")
+}
+
+priv fn print_receipt_failure(receipt: BloodTestReceipt, child_stderr: str) needs { std.sys.Stdio } {
+    let diag = format_receipt_errors(receipt)
+    if !diag.is_empty() { std.sys.Stdio.eprintln(diag) }
+    if !child_stderr.is_empty() { std.sys.Stdio.eprintln(child_stderr) }
+}
+
+priv fn run_raw_capture(
+    move argv: Vec<std.bytes.Bytes>,
+    ws: str,
+    move env: std.sys.EnvMap,
+    work_root: str,
+) -> std.sys.Output needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let stdout_path = std.path.join(work_root, "child.stdout")
+    let stderr_path = std.path.join(work_root, "child.stderr")
+    let cmd = std.sys.RawCommand {
+        argv: move argv,
+        cwd: ws.clone(),
+        env: .Some(move env),
+    }
+    let opts = std.sys.SpawnOptions {
+        stdin: .Null,
+        stdout: .File { path: stdout_path.clone() },
+        stderr: .File { path: stderr_path.clone() },
+        own_group: false,
+        reset_sigpipe: true,
+    }
+    let status = std.sys.run_raw_inherit(cmd, opts)?
+    let stdout = if path_is_file(stdout_path) { std.sys.decode_utf8_lossy(std.sys.Fs.read(stdout_path)?) } else { "" }
+    let stderr = if path_is_file(stderr_path) { std.sys.decode_utf8_lossy(std.sys.Fs.read(stderr_path)?) } else { "" }
+    std.sys.Output { status, stdout, stderr }
+}
+
+priv fn write_text_creating_parents(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(parent_dir_or_dot(path))?
+    write_file_in_place(path, std.bytes.of_str(text))?
+}
+
+priv fn exec_test_discover(
+    req: RunnerRequest,
+    base_dir: str,
+    spec_abs: str,
+    blood_abs: str,
+    ws: str,
+    work_root: str,
+    move env: std.sys.EnvMap,
+) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, RunnerError } {
+    let .Some(raw_manifest_path) = std.sys.Env.var_non_empty("WELD_MANIFEST") else {
+        fail RunnerError { code: 2, message: "rules_blood: WELD_MANIFEST is not set for test-discover" }
+    }
+    let fallback_inputs = collect_fallback_inputs(spec_abs)?
+    let argv: Vec<std.bytes.Bytes> = []
+    argv.push(str_to_bytes(blood_abs))
+    argv.push(str_to_bytes("test"))
+    argv.push(str_to_bytes("--list"))
+    argv.push(str_to_bytes("--json"))
+    for arg in req.extra_args {
+        argv.push(str_to_bytes(arg))
+    }
+    let out = run_raw_capture(move argv, ws, move env, work_root)?
+    let rc = exit_code_of(out.status)
+    let receipt = std.json.decode<BloodTestReceipt>(out.stdout) catch {
+        err => {
+            if !out.stderr.is_empty() { std.sys.Stdio.eprintln(out.stderr) }
+            if !out.stdout.is_empty() { std.sys.Stdio.eprintln(out.stdout) }
+            std.sys.Stdio.eprintln("rules_blood: failed to decode blood test --list --json receipt: $err")
+            return if rc != 0 { rc } else { 2 }
+        }
+    }
+    if rc != 0 || !receipt.ok {
+        print_receipt_failure(receipt, out.stderr)
+        return if rc != 0 { rc } else { 1 }
+    }
+    let manifest = build_discover_manifest(receipt, fallback_inputs)?
+    write_text_creating_parents(abs_path(base_dir, raw_manifest_path), std.json.encode(manifest))?
+    0
+}
+
+priv fn exec_test_batch(
+    req: RunnerRequest,
+    base_dir: str,
+    blood_abs: str,
+    ws: str,
+    work_root: str,
+    move env: std.sys.EnvMap,
+) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, RunnerError } {
+    let .Some(raw_request_path) = std.sys.Env.var_non_empty("WELD_REQUEST") else {
+        fail RunnerError { code: 2, message: "rules_blood: WELD_REQUEST is not set for test-batch" }
+    }
+    let .Some(raw_report_path) = std.sys.Env.var_non_empty("WELD_REPORT") else {
+        fail RunnerError { code: 2, message: "rules_blood: WELD_REPORT is not set for test-batch" }
+    }
+    let request_text = std.sys.Fs.read_text(abs_path(base_dir, raw_request_path))?
+    let request = std.json.decode<WeldBatchRequest>(request_text) catch {
+        err => fail RunnerError { code: 2, message: "rules_blood: invalid WELD_REQUEST JSON: $err" }
+    }
+    let report_abs = abs_path(base_dir, raw_report_path)
+    if request.cases.is_empty() {
+        write_text_creating_parents(report_abs, std.json.encode(WeldBatchReport { results: [] }))?
+        return 0
+    }
+    let argv: Vec<std.bytes.Bytes> = []
+    argv.push(str_to_bytes(blood_abs))
+    argv.push(str_to_bytes("test"))
+    argv.push(str_to_bytes("--json"))
+    argv.push(str_to_bytes("--slowest"))
+    argv.push(str_to_bytes("${request.cases.len()}"))
+    for req_case in request.cases {
+        argv.push(str_to_bytes("-k"))
+        argv.push(str_to_bytes(req_case.id))
+    }
+    argv.push(str_to_bytes("--exact"))
+    for arg in req.extra_args {
+        argv.push(str_to_bytes(arg))
+    }
+    let out = run_raw_capture(move argv, ws, move env, work_root)?
+    let rc = exit_code_of(out.status)
+    let receipt = std.json.decode<BloodTestReceipt>(out.stdout) catch {
+        err => {
+            if !out.stderr.is_empty() { std.sys.Stdio.eprintln(out.stderr) }
+            if !out.stdout.is_empty() { std.sys.Stdio.eprintln(out.stdout) }
+            std.sys.Stdio.eprintln("rules_blood: failed to decode blood test --json receipt: $err")
+            return 2
+        }
+    }
+    let (report, any_fail) = build_batch_report(request, receipt, out.stderr)
+    let .Some(exit_code) = batch_exit_code(request, receipt, any_fail, rc) else {
+        print_receipt_failure(receipt, out.stderr)
+        return rc
+    }
+    write_text_creating_parents(report_abs, std.json.encode(report))?
+    exit_code
 }
 
 /// Stages a temporary isolated Blood workspace, resolves configured tools, and executes the requested Blood subcommand.
 priv fn run_runner(req: RunnerRequest) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, RunnerError } {
-    if req.mode != "check" && req.mode != "build" && req.mode != "test" && req.mode != "lint" && req.mode != "lint-fix" {
+    if !is_supported_mode(req.mode) {
         fail RunnerError { code: 2, message: "rules_blood: unknown mode ${req.mode}" }
     }
     let base_dir = resolve_base_dir(std.sys.Fs.resolve(".")?, req.stage_spec)
@@ -356,6 +841,12 @@ priv fn run_runner(req: RunnerRequest) -> u8 needs { std.sys.Env, std.sys.Fs, st
     std.sys.Fs.make_dir_all(ws)?
     stage_workspace(base_dir, spec_abs, ws)?
     let env = build_runner_env(req, base_dir, work_root, std_store_abs, resolved_cc, resolved_wasm_ld)?
+    if req.mode == "test-discover" {
+        return exec_test_discover(req, base_dir, spec_abs, blood_abs, ws, work_root, move env)?
+    }
+    if req.mode == "test-batch" {
+        return exec_test_batch(req, base_dir, blood_abs, ws, work_root, move env)?
+    }
     exec_mode(req, base_dir, blood_abs, ws, move env)?
 }
 
@@ -415,7 +906,7 @@ priv fn build_runner_env(
         .set("BLOOD_CALLS", "off")?
     let env = if resolved_cc is .Some(cc) { env.set("BLOOD_CC", cc)? } else { env }
     let env = if resolved_wasm_ld is .Some(ld) { env.set("BLOOD_WASM_LD", ld)? } else { env }
-    if req.mode != "test" { return env }
+    if req.mode != "test" && req.mode != "test-discover" && req.mode != "test-batch" { return env }
     let pkg_dir = if req.package_dir is .Some(dir) {
         dir.clone()
     } else {
@@ -457,10 +948,17 @@ priv fn exec_mode(
         reset_sigpipe: true,
     }
     let rc = exit_code_of(std.sys.run_raw_inherit(cmd, opts)?)
+    if req.mode == "build" && rc == 0 && !req.out_path.is_empty() {
+        let manifest_path = std.path.join(abs_path(base_dir, req.out_path), "MANIFEST.txt")
+        if path_is_file(manifest_path) {
+            let text = std.sys.Fs.read_text(manifest_path)?
+            if normalize_ir_manifest(text, base_dir) is .Some(normalized) {
+                write_file_in_place(manifest_path, std.bytes.of_str(normalized))?
+            }
+        }
+    }
     if req.mode == "check" && rc == 0 && !req.out_path.is_empty() {
-        let stamp_abs = abs_path(base_dir, req.out_path)
-        std.sys.Fs.make_dir_all(parent_dir_or_dot(stamp_abs))?
-        write_file_in_place(stamp_abs, [])?
+        write_text_creating_parents(abs_path(base_dir, req.out_path), "")?
     }
     if req.mode == "lint-fix" && !has_flag(req.extra_args, "--dry-run") && !req.out_path.is_empty() {
         let writeback_abs = abs_path(base_dir, req.out_path)
