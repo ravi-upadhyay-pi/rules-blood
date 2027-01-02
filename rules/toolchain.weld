@@ -101,9 +101,9 @@ fn resolve_tool(dep: Option<Dep>, path: str) -> any {
     return None
 }
 
-fn resolve_tool_outputs(dep: Option<Dep>, path: str) -> Vec<Artifact> {
+fn resolve_wasm_ld_outputs(dep: Option<Dep>, path: str) -> Vec<Artifact> {
     if path != "" || dep == None { return [] }
-    return dep.outputs
+    return dep.outputs + dep.RunInfo.hidden
 }
 
 fn resolve_cc_str(dep: Option<Dep>, path: str) -> str {
@@ -125,8 +125,8 @@ rule blood_compiler(
 ) {
     let resolved_cc = resolve_tool(cc_dep, cc)
     let resolved_ld = resolve_tool(wasm_ld_dep, wasm_ld)
-    let cc_outs = resolve_tool_outputs(cc_dep, cc)
-    let ld_outs = resolve_tool_outputs(wasm_ld_dep, wasm_ld)
+    let cc_outs = if cc != "" || cc_dep == None { [] } else { cc_dep.outputs }
+    let ld_outs = resolve_wasm_ld_outputs(wasm_ld_dep, wasm_ld)
     let manifest = ctx.actions.write(
         out: "_${ctx.name}/package.blood",
         content: pkg_mod.render_package_blood(
