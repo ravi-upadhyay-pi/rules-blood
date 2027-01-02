@@ -1,5 +1,3 @@
-bazel-*
-buck-out/
-.blood
-.buckconfig.local
-MODULE.bazel.lock
+weld-out/
+.weld.local
+.blood/

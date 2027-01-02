@@ -1,0 +1,94 @@
+// Pure Weldlang Blood target triples, emit modes, and compiler flag builders.
+
+load("//rules:package.weld", pkg_mod)
+
+const TARGET_WASM32 = "wasm32-unknown-unknown"
+const EXECUTABLE_EMITS = ["", "exe"]
+const LIBRARY_EMITS = ["cdylib", "dylib", "staticlib"]
+const WASM_REQUIRED_LD_FLAGS = ["--export-memory"]
+
+fn is_wasm_target(target: str) -> bool {
+    return target == TARGET_WASM32 || target == "wasm32-wasip1" || target == "wasm32-wasi"
+}
+
+fn is_library_emit(emit: str) -> bool {
+    return pkg_mod.contains(LIBRARY_EMITS, emit)
+}
+
+fn is_ir_emit(emit: str) -> bool {
+    return emit == "ir"
+}
+
+fn is_native_executable(target: str, emit: str) -> bool {
+    return target == "" && pkg_mod.contains(EXECUTABLE_EMITS, emit)
+}
+
+fn can_use_sharded_ir(target: str, emit: str, release: bool, any_allow_ffi: bool) -> bool {
+    return release && is_native_executable(target, emit) && !any_allow_ffi
+}
+
+fn default_output_name(name: str, target: str = "", out: str = "") -> str {
+    if out != "" { return out }
+    return if is_wasm_target(target) { "$name.wasm" } else { name }
+}
+
+fn manifest_entry(pkg_name: str, entry: str = "", emit: str = "") -> str {
+    if is_library_emit(emit) { return "" }
+    return if entry != "" { entry } else { "$pkg_name.main" }
+}
+
+fn build_entry(pkg_name: str, entry: str = "", emit: str = "") -> str {
+    if entry != "" { return entry }
+    return if is_library_emit(emit) { pkg_name } else { "$pkg_name.main" }
+}
+
+fn wasm_ld_flags(ld_flags: Vec<str> = []) -> Vec<str> {
+    let missing = [req for req in WASM_REQUIRED_LD_FLAGS if !pkg_mod.contains(ld_flags, req)]
+    return ld_flags + missing
+}
+
+fn effective_allow_ffi(allow_ffi: bool = false, ffi_symbols: Vec<str> = [], ld_flags: Vec<str> = []) -> bool {
+    return allow_ffi || ffi_symbols != [] || ld_flags != []
+}
+
+fn build_compiler_args(pkg_name: str, entry: str = "", target: str = "", emit: str = "", release: bool = false) -> Vec<str> {
+    let target_args = if target != "" { ["--target", target] } else { [] }
+    let emit_args = if emit != "" { ["--emit", emit] } else { [] }
+    let mode_args = if release {
+        ["--release"]
+    } else {
+        if is_native_executable(target, emit) { ["--dev"] } else { [] }
+    }
+    return [build_entry(pkg_name, entry: entry, emit: emit)] + target_args + emit_args + mode_args
+}
+
+// Scopes `blood lint` strictly to `pkg_name` so dependency packages are skipped.
+fn lint_args(pkg_name: str, fix: bool = false, dead: bool = false, entries: Vec<str> = []) -> Vec<str> {
+    if entries != [] && !dead {
+        fail("`entries` requires `dead: true`")
+    }
+    let fix_args = if fix { ["--fix"] } else { [] }
+    let dead_args = if dead { ["--dead"] + ["--entry=$entry" for entry in entries] } else { [] }
+    return fix_args + dead_args + [pkg_name]
+}
+
+fn runner_args(
+    blood_bin: any,
+    sysroot: any,
+    spec_file: any,
+    mode: str,
+    out_path: any = "",
+    extra_args: Vec<str> = [],
+    package_dir: Option<str> = None,
+    cc: any = None,
+    trailing_separator: bool = false,
+) -> Vec<any> {
+    let pkg_args = if package_dir != None { ["--package-dir", package_dir] } else { [] }
+    let cc_args = if cc != None { ["--cc", cc] } else { [] }
+    let extra = if extra_args != [] {
+        ["--"] + extra_args
+    } else {
+        if trailing_separator { ["--"] } else { [] }
+    }
+    return [blood_bin, sysroot, spec_file, mode, out_path] + pkg_args + cc_args + extra
+}

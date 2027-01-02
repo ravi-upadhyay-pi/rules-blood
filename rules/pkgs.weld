@@ -1,0 +1,183 @@
+// Weldlang catalog and download macros for Blood's first-party packages and `bproto`.
+
+load("//rules:defs.weld", blood_defs)
+
+const DEFAULT_BLOOD_REPO = "anomalyco/blood"
+const DEFAULT_BLOOD_VERSION = "0.0.22"
+
+const BLOOD_PKGS_SHA256 = {
+    "0.0.22": "ea5e116076cce0174282de8d9c7b2ba24ef6f4e2511085ef8c5291ae9c4f0fcb",
+}
+
+struct FirstPartyPackage {
+    name: str
+    dir: str
+    deps: Vec<str> = []
+    caps: Vec<str> = []
+    nested: Vec<str> = []
+    exclude: Vec<str> = []
+    package_name: str = ""
+    ffi_symbols: Vec<str> = []
+}
+
+// Mirrors `deps`, `caps`, and `ffi.symbols` from each upstream `package.blood`.
+const FIRST_PARTY_PACKAGES = [
+    FirstPartyPackage { name: "abi", dir: "abi", nested: ["export_tests"] },
+    FirstPartyPackage { name: "audio", dir: "audio", caps: ["Fs"], nested: ["sfx", "tests"] },
+    FirstPartyPackage { name: "audio_sfx", dir: "audio/sfx", deps: ["audio"], caps: ["Fs"], package_name: "audio.sfx" },
+    FirstPartyPackage { name: "bsqlite", dir: "bsqlite", caps: ["Clock", "Fs", "Stdio"], nested: ["cabi", "compat", "oracle"] },
+    FirstPartyPackage { name: "color", dir: "color" },
+    FirstPartyPackage {
+        name: "grpc",
+        dir: "grpc",
+        deps: ["http", "proto"],
+        caps: ["Clock", "Fs", "Net", "Process", "Random", "Scheduler"],
+    },
+    FirstPartyPackage {
+        name: "http",
+        dir: "http",
+        deps: ["schedule", "tls", "tls_io"],
+        caps: ["Clock", "Fs", "Net", "Process", "Random", "Scheduler"],
+        nested: ["h3", "refusals", "tls"],
+    },
+    FirstPartyPackage { name: "image", dir: "image", nested: ["cabi", "fixtures"] },
+    FirstPartyPackage { name: "lz4", dir: "lz4" },
+    FirstPartyPackage { name: "materials", dir: "materials", deps: ["noise"] },
+    FirstPartyPackage { name: "math", dir: "math", nested: ["tex"] },
+    FirstPartyPackage { name: "motion", dir: "motion" },
+    FirstPartyPackage { name: "noise", dir: "noise" },
+    FirstPartyPackage { name: "proto", dir: "proto", nested: ["gen"] },
+    FirstPartyPackage { name: "proto_gen", dir: "proto/gen", deps: ["proto"], package_name: "proto.gen" },
+    FirstPartyPackage { name: "schedule", dir: "schedule", caps: ["Clock"] },
+    FirstPartyPackage { name: "shader", dir: "shader", deps: ["color"] },
+    FirstPartyPackage { name: "svg", dir: "svg", deps: ["color", "xml"] },
+    FirstPartyPackage { name: "timeline", dir: "timeline" },
+    FirstPartyPackage { name: "tls", dir: "tls", caps: ["Fs"], nested: ["io"] },
+    FirstPartyPackage { name: "tls_io", dir: "tls/io", deps: ["tls"], caps: ["Fs", "Net"], package_name: "tls.io" },
+    FirstPartyPackage {
+        name: "ui",
+        dir: "ui",
+        deps: ["abi", "ui_authority", "ui_doc", "ui_handoff", "ui_render_plan", "ui_tokens"],
+        ffi_symbols: ["blood_ui_*", "blood_mac_*", "blood_linux_*"],
+        nested: [
+            "android",
+            "app",
+            "authority",
+            "desktop",
+            "doc",
+            "examples",
+            "handoff",
+            "inbox",
+            "render_plan",
+            "terminal",
+            "tokens",
+            "web",
+        ],
+    },
+    FirstPartyPackage { name: "ui_authority", dir: "ui/authority", package_name: "ui.authority" },
+    FirstPartyPackage { name: "ui_doc", dir: "ui/doc", package_name: "ui.doc" },
+    FirstPartyPackage { name: "ui_handoff", dir: "ui/handoff", package_name: "ui.handoff" },
+    FirstPartyPackage { name: "ui_render_plan", dir: "ui/render_plan", package_name: "ui.render_plan" },
+    FirstPartyPackage { name: "ui_tokens", dir: "ui/tokens", package_name: "ui.tokens" },
+    FirstPartyPackage { name: "ui_web", dir: "ui/web", deps: ["abi", "ui"], package_name: "ui.web" },
+    FirstPartyPackage { name: "verify", dir: "verify", exclude: ["verify_walks.blood"] },
+    FirstPartyPackage { name: "xml", dir: "xml" },
+]
+
+fn pkgs_download_url(version: str, repo: str = DEFAULT_BLOOD_REPO) -> str {
+    return "https://github.com/$repo/archive/refs/tags/v$version.tar.gz"
+}
+
+fn resolve_pkgs_sha256(version: str) -> str {
+    if version == "0.0.22" { return BLOOD_PKGS_SHA256["0.0.22"] }
+    fail("Unsupported Blood packages version '$version'")
+}
+
+rule package_sources(
+    src_dir: Dep,
+    subdir: str = "",
+    nested: Vec<str> = [],
+    exclude: Vec<str> = [],
+) {
+    let excluded = [
+        "**/package.blood",
+        "**/*_tests.blood",
+    ] + ["$dir/**" for dir in nested] + exclude
+    let out = ctx.actions.filtered_dir(
+        out: "sources",
+        src: src_dir.outputs[0],
+        subdir: subdir,
+        include: ["**/*.blood"],
+        exclude: excluded,
+    )
+    return [DefaultInfo { outputs: [out] }]
+}
+
+// Declares one `blood_library` per first-party package (`:math`, `:noise`, ...).
+fn blood_packages_download(
+    name: str,
+    version: str = DEFAULT_BLOOD_VERSION,
+    repo: str = DEFAULT_BLOOD_REPO,
+    visibility: Vec<str> = ["PUBLIC"],
+) {
+    let archive_name = "${name}_archive"
+    http_archive(
+        name: archive_name,
+        url: pkgs_download_url(version, repo: repo),
+        sha256: resolve_pkgs_sha256(version),
+        strip_prefix: "blood-$version",
+        sub_targets: {
+            pkg: "pkg",
+            bproto: "apps/bproto",
+        },
+        visibility: visibility,
+    )
+    for meta in FIRST_PARTY_PACKAGES {
+        let src_target = "${meta.name}_sources"
+        package_sources(
+            name: src_target,
+            src_dir: ":$archive_name[pkg]",
+            subdir: meta.dir,
+            nested: meta.nested,
+            exclude: meta.exclude,
+        )
+        blood_defs.blood_library(
+            name: meta.name,
+            package_name: if meta.package_name != "" { meta.package_name } else { meta.name },
+            srcs: [":$src_target"],
+            caps: meta.caps,
+            ffi_symbols: meta.ffi_symbols,
+            deps: [":$dep" for dep in meta.deps],
+            check: false,
+            visibility: visibility,
+        )
+    }
+}
+
+// Declares `bproto`, Blood's code generator for `.proto` files.
+fn bproto_download(
+    name: str,
+    archive: str = ":blood_packages_archive",
+    visibility: Vec<str> = ["PUBLIC"],
+) {
+    let src_target = "${name}_sources"
+    package_sources(
+        name: src_target,
+        src_dir: "$archive[bproto]",
+        subdir: "",
+        nested: ["generated", "testdata"],
+    )
+    blood_defs.blood_binary(
+        name: name,
+        package_name: "bproto",
+        srcs: [":$src_target"],
+        entry: "bproto.main",
+        caps: ["Env", "Fs", "Stdio"],
+        release: true,
+        deps: [
+            ":proto",
+            ":proto_gen",
+        ],
+        visibility: visibility,
+    )
+}

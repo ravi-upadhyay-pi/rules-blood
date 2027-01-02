@@ -1,0 +1,276 @@
+// Native Weldlang Blood compiler toolchains, reusing `BloodInfo` from `weld_rules`.
+
+load("@weld_rules//rules/blood:defs.weld", weld_blood)
+load("//rules:package.weld", pkg_mod)
+
+const DEFAULT_PATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+const DEFAULT_BLOOD_VERSION = "0.0.22"
+const DEFAULT_BLOOD_REPO = "anomalyco/blood"
+const COMPILER_RELPATH = "blood"
+const SYSROOT_RELPATH = "std-store/sysroot.k2"
+const RUNNER_PACKAGE_NAME = "blood_runner"
+const RUNNER_ENTRY = "blood_runner.main"
+const RUNNER_CAPS = ["Env", "Fs", "Process", "Stdio"]
+
+const BLOOD_VERSIONS = {
+    "0.0.22": {
+        "linux-x86_64": "f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b",
+        "linux-arm64": "2a40114ff137097ea3910351f8859762712af567d5d4387ccf92ed15071da468",
+        "macos-arm64": "c25990eff1787df0a1be04a66173f5f46c32d0c9c90766ec3b28a70d6f17d5c4",
+    },
+}
+
+const BLOOD_PLATFORMS = ["linux-x86_64", "linux-arm64", "macos-arm64"]
+
+struct BloodToolchainInfo {
+    blood: Artifact
+    std_store: Artifact
+    sysroot: Artifact
+    runner: Artifact
+    cc: any = None
+    cc_outputs: Vec<Artifact> = []
+    wasm_ld: any = None
+    wasm_ld_outputs: Vec<Artifact> = []
+    path: str = DEFAULT_PATH
+    runtime: Vec<str> = ["clang", "shell"]
+    version: str = DEFAULT_BLOOD_VERSION
+}
+
+const BOOTSTRAP_RUNNER = """
+set -eu
+blood="$1"; std_store="$2"; ws="$3"; out="$4"; cc="$5"
+abs() { case "$1" in /*) printf '%s' "$1" ;; *) printf '%s/%s' "$PWD" "$1" ;; esac; }
+blood="$(abs "$blood")"
+std_store="$(abs "$std_store")"
+out="$(abs "$out")"
+if [ -n "$cc" ]; then
+    BLOOD_CC="$(abs "$cc")"
+    export BLOOD_CC
+fi
+export BLOOD_STD_STORE="$std_store"
+export BLOOD_CACHE_DIR="${WELD_SCRATCH_PATH}/cache"
+export BLOOD_DB="${WELD_SCRATCH_PATH}/db"
+export BLOOD_OBJ_CACHE="${WELD_SCRATCH_PATH}/cache/objs"
+export BLOOD_PKG_CACHE="${WELD_SCRATCH_PATH}/cache/pkgs"
+export BLOOD_OFFLINE=1
+export BLOOD_TOOLCHAIN=local
+export BLOOD_TOOLCHAIN_AUTO=0
+export BLOOD_CALLS=off
+export HOME="${WELD_SCRATCH_PATH}/home"
+mkdir -p "$BLOOD_OBJ_CACHE" "$BLOOD_PKG_CACHE" "$BLOOD_DB" "$HOME"
+cd "$ws"
+exec "$blood" build blood_runner.main --release -o "$out"
+"""
+
+fn resolve_toolchain_checksums(version: str) -> Map<str, str> {
+    if version == "0.0.22" { return BLOOD_VERSIONS["0.0.22"] }
+    fail("Unsupported Blood version '$version'")
+}
+
+fn toolchain_archive_name(version: str, platform: str) -> str {
+    return "blood-$version-$platform.tar.gz"
+}
+
+fn toolchain_download_url(version: str, platform: str, repo: str = DEFAULT_BLOOD_REPO) -> str {
+    return "https://github.com/$repo/releases/download/v$version/${toolchain_archive_name(version, platform)}"
+}
+
+fn default_toolchain_label() -> str {
+    return read_config("blood", "toolchain", "@rules_blood//rules:blood")
+}
+
+// Builds the tool environment map for Weld actions and tests.
+// `BLOOD_CC` is omitted from non-compiling actions; `BLOOD_WASM_LD` stays opt-in so native targets do not materialize a WASM linker.
+fn toolchain_env(tc: BloodToolchainInfo, include_cc: bool = true, include_wasm_ld: bool = false, cpu: str = "") -> Map<str, any> {
+    let has_cc = include_cc && tc.cc != None
+    let has_ld = include_wasm_ld && tc.wasm_ld != None
+    let has_cpu = cpu != ""
+    if has_cc && has_ld && has_cpu { return { PATH: tc.path, BLOOD_CC: tc.cc, BLOOD_WASM_LD: tc.wasm_ld, BLOOD_CPU: cpu } }
+    if has_cc && has_ld { return { PATH: tc.path, BLOOD_CC: tc.cc, BLOOD_WASM_LD: tc.wasm_ld } }
+    if has_cc && has_cpu { return { PATH: tc.path, BLOOD_CC: tc.cc, BLOOD_CPU: cpu } }
+    if has_ld && has_cpu { return { PATH: tc.path, BLOOD_WASM_LD: tc.wasm_ld, BLOOD_CPU: cpu } }
+    if has_cc { return { PATH: tc.path, BLOOD_CC: tc.cc } }
+    if has_ld { return { PATH: tc.path, BLOOD_WASM_LD: tc.wasm_ld } }
+    if has_cpu { return { PATH: tc.path, BLOOD_CPU: cpu } }
+    return { PATH: tc.path }
+}
+
+fn resolve_tool(dep: Option<Dep>, path: str) -> any {
+    if path != "" { return path }
+    if dep != None { return dep.RunInfo.args }
+    return None
+}
+
+fn resolve_wasm_ld_outputs(dep: Option<Dep>, path: str) -> Vec<Artifact> {
+    if path != "" || dep == None { return [] }
+    return dep.outputs + dep.RunInfo.hidden
+}
+
+rule blood_compiler(
+    blood: File,
+    sysroot: File,
+    std_store: File,
+    blood_info: Dep,
+    cc: str = "",
+    cc_dep: Option<ExecDep> = None,
+    wasm_ld: str = "",
+    wasm_ld_dep: Option<ExecDep> = None,
+    runner_src: File = "@rules_blood//tools:runner.blood",
+    version: str = DEFAULT_BLOOD_VERSION,
+) {
+    let resolved_cc = resolve_tool(cc_dep, cc)
+    let resolved_ld = resolve_tool(wasm_ld_dep, wasm_ld)
+    let cc_outs = if cc != "" || cc_dep == None { [] } else { cc_dep.outputs }
+    let ld_outs = resolve_wasm_ld_outputs(wasm_ld_dep, wasm_ld)
+    let manifest = ctx.actions.write(
+        out: "_${ctx.name}/package.blood",
+        content: pkg_mod.render_package_blood(
+            RUNNER_PACKAGE_NAME,
+            entry: RUNNER_ENTRY,
+            caps: RUNNER_CAPS,
+        ),
+    )
+    let ws = ctx.actions.copied_dir(
+        out: "_${ctx.name}/ws",
+        entries: {
+            "package.blood": manifest,
+            "runner.blood": runner_src,
+        },
+    )
+    let cc_arg = if resolved_cc != None { resolved_cc } else { "" }
+    let runner = ctx.actions.run(
+        category: "blood_bootstrap_runner",
+        cmd: ["/bin/sh", "-c", BOOTSTRAP_RUNNER, "blood-bootstrap", blood, std_store, ws, "$(out)", cc_arg],
+        hidden: [sysroot, std_store] + cc_outs,
+        env: { PATH: DEFAULT_PATH },
+        runtime: ["shell", "clang"],
+        out: "_${ctx.name}/blood-runner",
+        executable: true,
+    )
+    return [
+        DefaultInfo { outputs: [runner] },
+        blood_info.BloodInfo,
+        BloodToolchainInfo {
+            blood: blood,
+            std_store: std_store,
+            sysroot: sysroot,
+            runner: runner,
+            cc: resolved_cc,
+            cc_outputs: cc_outs,
+            wasm_ld: resolved_ld,
+            wasm_ld_outputs: ld_outs,
+            path: DEFAULT_PATH,
+            runtime: ["clang", "shell"],
+            version: version,
+        },
+    ]
+}
+
+fn resolve_cfg_dep(explicit: any, key: str) -> any {
+    if explicit != None { return explicit }
+    let raw = read_config("blood", key, "")
+    return if raw != "" { raw } else { None }
+}
+
+// Declares a Blood compiler toolchain with its compiled runner and optional `cc` / `wasm_ld` overrides.
+fn blood_toolchain(
+    name: str,
+    blood: any,
+    sysroot: any,
+    std_store: any,
+    cc: str = "",
+    cc_dep: any = None,
+    wasm_ld: str = "",
+    wasm_ld_dep: any = None,
+    runner_src: any = "@rules_blood//tools:runner.blood",
+    version: str = DEFAULT_BLOOD_VERSION,
+    visibility: Vec<str> = [],
+) {
+    let info_name = "${name}_blood_info"
+    let cfg_cc = if cc != "" { cc } else { read_config("blood", "cc", "") }
+    let cfg_cc_dep = resolve_cfg_dep(cc_dep, "cc_dep")
+    let cfg_ld = if wasm_ld != "" { wasm_ld } else { read_config("blood", "wasm_ld", "") }
+    let cfg_ld_dep = resolve_cfg_dep(wasm_ld_dep, "wasm_ld_dep")
+    weld_blood.toolchain(
+        name: info_name,
+        compiler: blood,
+        std: std_store,
+        cc: cfg_cc,
+        path: DEFAULT_PATH,
+        runtime: ["clang", "shell"],
+    )
+    blood_compiler(
+        name: name,
+        blood: blood,
+        sysroot: sysroot,
+        std_store: std_store,
+        blood_info: ":$info_name",
+        cc: cfg_cc,
+        cc_dep: cfg_cc_dep,
+        wasm_ld: cfg_ld,
+        wasm_ld_dep: cfg_ld_dep,
+        runner_src: runner_src,
+        version: version,
+        visibility: visibility,
+    )
+}
+
+// Declares a `blood_toolchain` from a pinned Blood release archive using Weld platform constraints.
+fn blood_toolchain_download(
+    name: str,
+    platform: Option<str> = None,
+    version: str = DEFAULT_BLOOD_VERSION,
+    repo: str = DEFAULT_BLOOD_REPO,
+    visibility: Vec<str> = ["PUBLIC"],
+) {
+    let checksums = resolve_toolchain_checksums(version)
+    let archive_name = "${name}_archive"
+    let urls = if platform != None {
+        [toolchain_download_url(version, platform, repo: repo)]
+    } else {
+        select({
+            "@weld//platforms:linux_x86_64": [toolchain_download_url(version, "linux-x86_64", repo: repo)],
+            "@weld//platforms:linux_arm64": [toolchain_download_url(version, "linux-arm64", repo: repo)],
+            "@weld//platforms:macos_arm64": [toolchain_download_url(version, "macos-arm64", repo: repo)],
+        })
+    }
+    let sha256 = if platform != None {
+        checksums[platform]
+    } else {
+        select({
+            "@weld//platforms:linux_x86_64": checksums["linux-x86_64"],
+            "@weld//platforms:linux_arm64": checksums["linux-arm64"],
+            "@weld//platforms:macos_arm64": checksums["macos-arm64"],
+        })
+    }
+    http_archive(
+        name: archive_name,
+        urls: urls,
+        sha256: sha256,
+        sub_targets: {
+            blood: COMPILER_RELPATH,
+            sysroot: SYSROOT_RELPATH,
+            std_store: "std-store",
+        },
+        visibility: visibility,
+    )
+    blood_toolchain(
+        name: name,
+        blood: ":$archive_name[blood]",
+        sysroot: ":$archive_name[sysroot]",
+        std_store: ":$archive_name[std_store]",
+        runner_src: "//tools:runner.blood",
+        version: version,
+        visibility: visibility,
+    )
+}
+
+rule blood_runner(
+    toolchain: ExecDep = default_toolchain_label(),
+) {
+    let runner = toolchain.BloodToolchainInfo.runner
+    return [
+        DefaultInfo { outputs: [runner] },
+        RunInfo { args: [runner] },
+    ]
+}
