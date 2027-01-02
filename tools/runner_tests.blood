@@ -192,6 +192,15 @@ test "stage_workspace dereferences file and directory symlinks" {
         assert std.sys.Fs.read_text(staged_main)? == "real-file"
         assert std.sys.Fs.read_text(staged_vec)? == "vec-code"
         assert std.sys.Fs.read_text(staged_alias)? == "real-file"
+        assert std.sys.Fs.lstat(staged_main)?.inode == std.sys.Fs.lstat(real_file)?.inode
+        assert std.sys.Fs.lstat(staged_vec)?.inode == std.sys.Fs.lstat(nested_file)?.inode
+
+        let ws_copy = std.path.join(root, "ws_copy")
+        std.sys.Fs.make_dir_all(ws_copy)?
+        stage_workspace(root, spec, ws_copy, true)?
+        let copied_main = std.path.join(ws_copy, "app/main.blood")
+        assert std.sys.Fs.lstat(copied_main)?.kind is .File
+        assert std.sys.Fs.lstat(copied_main)?.inode != std.sys.Fs.lstat(real_file)?.inode
     }
 }
 

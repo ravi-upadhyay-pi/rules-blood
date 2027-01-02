@@ -11,13 +11,13 @@ const PRINT_ARGUMENTS: str = "printf '%s' \"$$*\""
 const PRINT_PACKAGE_ROOT: str = "printf '%s' \"$${BLOOD_PACKAGE_ROOT:-unset}\""
 const PRINT_TOOLS: str = "printf '%s' \"ld=$${BLOOD_WASM_LD:-unset} cc=$${BLOOD_CC:-unset}\""
 
-test "build_symlinkedSources_stagesWritableCopies" {
+test "build_symlinkedSources_stagesHardlinkedFiles" {
     provide { std.sys.Host } {
         // Arrange: a read-only file and a directory with one are staged through symlinks, without a final line break.
         let temp_dir = std.r#test.TempDir.with_prefix("runner_tests")?
         let directory = temp_dir.path()
         defer std.r#test.TempDir.close_quiet(move temp_dir)
-        let root = create_sandbox(directory, "for file in math/nested/vec.blood app/last.blood; do [ ! -L $$file ] && [ -w $$file ] && cat $$file; done")?
+        let root = create_sandbox(directory, "[ ! -L math/nested/vec.blood ] && [ math/nested/vec.blood -ef \"$$ORIG_VEC\" ] && [ ! -L app/last.blood ] && [ app/last.blood -ef \"$$ORIG_LAST\" ] && cat math/nested/vec.blood app/last.blood")?
         write_file("$root/sources/nested/vec.blood", "vec", READ_ONLY)?
         write_file("$root/last.blood", "last", READ_ONLY)?
         std.sys.Fs.symlink("$root/sources", "$root/sources_link")?
@@ -25,12 +25,33 @@ test "build_symlinkedSources_stagesWritableCopies" {
         std.sys.write_text("$root/stage.tsv", "$root/sources_link\tmath/sources\n$root/last_link.blood\tapp/last.blood")?
         let .Some(path) = std.sys.Env.var_non_empty("PATH") else { assert false }
 
-        // Act: build with a compiler that prints each staged file that is writable and not a symlink.
-        let result = build(root, root, NATIVE, ["PATH=$path"])?
+        // Act: build with a compiler that verifies staged files are dereferenced hardlinks to the originals.
+        let result = build(root, root, NATIVE, ["PATH=$path", "ORIG_VEC=$root/sources/nested/vec.blood", "ORIG_LAST=$root/last.blood"])?
 
         // Assert: both files passed.
         assert result.status is .Code(0)
         assert result.stdout == "veclast"
+    }
+}
+
+test "lintFix_symlinkedSources_stagesWritableCopies" {
+    provide { std.sys.Host } {
+        // Arrange: a read-only file is staged through a symlink for lint-fix.
+        let temp_dir = std.r#test.TempDir.with_prefix("runner_tests")?
+        let directory = temp_dir.path()
+        defer std.r#test.TempDir.close_quiet(move temp_dir)
+        let root = create_sandbox(directory, "[ ! -L app/main.blood ] && [ -w app/main.blood ] && [ ! app/main.blood -ef \"$$ORIG\" ] && cat app/main.blood")?
+        write_file("$root/real.blood", "ok", READ_ONLY)?
+        std.sys.Fs.symlink("$root/real.blood", "$root/link.blood")?
+        std.sys.write_text("$root/stage.tsv", "$root/link.blood\tapp/main.blood\n")?
+        let .Some(path) = std.sys.Env.var_non_empty("PATH") else { assert false }
+
+        // Act: run lint-fix with no writeback file.
+        let result = run_runner(root, root, ["lint-fix", "", "--", "--fix", "app"], ["PATH=$path", "ORIG=$root/real.blood"])?
+
+        // Assert: staged file is a writable independent copy.
+        assert result.status is .Code(0)
+        assert result.stdout == "ok"
     }
 }
 
@@ -532,6 +553,79 @@ test "testDiscover_validReceipt_writesManifest" {
         let manifest_text = std.sys.Fs.read_text(manifest_path)?
         assert manifest_text.contains("\"id\":\"pkg.a\",\"fingerprint\":\"cone:c1\",\"inputs\":[]")
         assert manifest_text.contains("\"id\":\"pkg.b\",\"fingerprint\":\"uncovered\",\"inputs\":[\"a.blood\"]")
+    }
+}
+
+test "testDiscover_uncoveredFallback_excludesManifestsAndData" {
+    provide { std.sys.Host } {
+        // Arrange: stage.tsv contains manifests, covered sources, data, and a source also listed in data.
+        let temp_dir = std.r#test.TempDir.with_prefix("runner_tests")?
+        let directory = temp_dir.path()
+        defer std.r#test.TempDir.close_quiet(move temp_dir)
+        let root = create_sandbox(directory, "printf '%s' '{\"ok\":true,\"choices\":[{\"name\":\"pkg.u\",\"cone\":\"\"}]}'")?
+        write_file("$root/ws.blood", "", 0x1a4)?
+        write_file("$root/pkg.blood", "", 0x1a4)?
+        write_file("$root/src.blood", "", 0x1a4)?
+        write_file("$root/both.blood", "", 0x1a4)?
+        write_file("$root/data.txt", "", 0x1a4)?
+        std.sys.write_text(
+            "$root/stage.tsv",
+            "ws.blood\tworkspace.blood\npkg.blood\tpkg/package.blood\nsrc.blood\tpkg\tsrc.blood\t\nboth.blood\tpkg\tboth.blood\t\nboth.blood\t\tboth.blood\t\ndata.txt\t\tdata.txt\t\n",
+        )?
+        let manifest_path = "$root/manifest.json"
+
+        // Act: run test-discover with an uncovered case.
+        let result = run_runner(root, root, ["test-discover", ""], ["WELD_MANIFEST=$manifest_path"])?
+
+        // Assert: only the covered source (not manifests or data) is listed in fallback inputs.
+        assert result.status is .Code(0)
+        assert std.sys.Fs.read_text(manifest_path)?.contains("\"inputs\":[\"src.blood\"]")
+    }
+}
+
+test "testDiscover_extraPkgArg_passesPkgToBloodTest" {
+    provide { std.sys.Host } {
+        // Arrange: mock blood verifies the package name is forwarded after --list --json.
+        let temp_dir = std.r#test.TempDir.with_prefix("runner_tests")?
+        let directory = temp_dir.path()
+        defer std.r#test.TempDir.close_quiet(move temp_dir)
+        let root = create_sandbox(directory, "[ \"$$*\" = 'test --list --json my_pkg' ] && printf '%s' '{\"ok\":true,\"choices\":[]}'")?
+        let manifest_path = "$root/manifest.json"
+
+        // Act: run test-discover with trailing package name.
+        let result = run_runner(root, root, ["test-discover", "", "--", "my_pkg"], ["WELD_MANIFEST=$manifest_path"])?
+
+        // Assert: blood received the scoped package argument.
+        assert result.status is .Code(0)
+    }
+}
+
+test "testDiscoverAndBatch_sharedMapScratch_reusesWorkspaceAndDb" {
+    provide { std.sys.Host } {
+        // Arrange: mock blood writes a db sentinel during discover and asserts it persists during batch.
+        let temp_dir = std.r#test.TempDir.with_prefix("runner_tests")?
+        let directory = temp_dir.path()
+        defer std.r#test.TempDir.close_quiet(move temp_dir)
+        let script = "if [ \"$$2\" = '--list' ]; then mkdir -p \"$$BLOOD_DB\" && printf ok > \"$$BLOOD_DB/sentinel\" && printf keep > ws_sentinel && printf '%s' '{\"ok\":true,\"choices\":[{\"name\":\"pkg.ok\",\"cone\":\"c1\"}]}'; else [ -f \"$$BLOOD_DB/sentinel\" ] && [ -f ws_sentinel ] && printf '%s' '{\"ok\":true,\"choices\":[{\"name\":\"pkg.ok\",\"cases\":1,\"observation\":{\"stop\":\"Complete\",\"ran\":1}}]}'; fi"
+        let root = create_sandbox(directory, script)?
+        let .Some(path) = std.sys.Env.var_non_empty("PATH") else { assert false }
+        let scratch = "$root/shared_scratch"
+        let manifest_path = "$root/manifest.json"
+        let req_path = "$root/request.json"
+        let rep_path = "$root/report.json"
+        std.sys.write_text(req_path, "{\"cases\":[{\"id\":\"pkg.ok\",\"fingerprint\":\"c1\"}]}")?
+
+        // Act: run test-discover, overwrite stage.tsv with a missing file to prove batch skips re-staging, then run test-batch.
+        let discover = run_runner(root, root, ["test-discover", ""], ["PATH=$path", "WELD_MANIFEST=$manifest_path", "WELD_MAP_SCRATCH=$scratch"])?
+        assert discover.status is .Code(0)
+        assert std.sys.Fs.exists("$scratch/.staged")?
+        std.sys.write_text("$root/stage.tsv", "missing.blood\tpkg/missing.blood\n")?
+        let batch = run_runner(root, root, ["test-batch", ""], ["PATH=$path", "WELD_REQUEST=$req_path", "WELD_REPORT=$rep_path", "WELD_MAP_SCRATCH=$scratch"])?
+
+        // Assert: batch reused ws and db without re-staging and preserved the caller-owned scratch dir.
+        assert batch.status is .Code(0)
+        assert std.sys.Fs.exists("$scratch/db/sentinel")?
+        assert std.sys.Fs.exists("$scratch/ws/ws_sentinel")?
     }
 }
 

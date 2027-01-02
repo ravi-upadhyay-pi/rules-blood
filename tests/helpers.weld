@@ -138,8 +138,8 @@ test_rule blood_lint_expect_fail(
         DefaultInfo { outputs: [] },
         TestInfo {
             command: cmd,
-            hidden: [tc.blood, tc.sysroot, tc.std_store, ws_file, manifest] + tc.cc_outputs + srcs,
-            env: tc_mod.toolchain_env(tc),
+            hidden: [tc.blood, tc.std_store, ws_file, manifest] + srcs,
+            env: tc_mod.toolchain_env(tc, include_cc: false),
             runtime: tc.runtime,
             run_from_project_root: true,
         },

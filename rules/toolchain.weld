@@ -80,9 +80,9 @@ fn default_toolchain_label() -> str {
 }
 
 // Builds the tool environment map for Weld actions and tests.
-// `BLOOD_WASM_LD` stays opt-in so native targets do not materialize a WASM linker.
-fn toolchain_env(tc: BloodToolchainInfo, include_wasm_ld: bool = false, cpu: str = "") -> Map<str, any> {
-    let has_cc = tc.cc != None
+// `BLOOD_CC` is omitted from non-compiling actions; `BLOOD_WASM_LD` stays opt-in so native targets do not materialize a WASM linker.
+fn toolchain_env(tc: BloodToolchainInfo, include_cc: bool = true, include_wasm_ld: bool = false, cpu: str = "") -> Map<str, any> {
+    let has_cc = include_cc && tc.cc != None
     let has_ld = include_wasm_ld && tc.wasm_ld != None
     let has_cpu = cpu != ""
     if has_cc && has_ld && has_cpu { return { PATH: tc.path, BLOOD_CC: tc.cc, BLOOD_WASM_LD: tc.wasm_ld, BLOOD_CPU: cpu } }
@@ -104,11 +104,6 @@ fn resolve_tool(dep: Option<Dep>, path: str) -> any {
 fn resolve_wasm_ld_outputs(dep: Option<Dep>, path: str) -> Vec<Artifact> {
     if path != "" || dep == None { return [] }
     return dep.outputs + dep.RunInfo.hidden
-}
-
-fn resolve_cc_str(dep: Option<Dep>, path: str) -> str {
-    if path != "" { return path }
-    return ""
 }
 
 rule blood_compiler(
@@ -200,7 +195,7 @@ fn blood_toolchain(
         name: info_name,
         compiler: blood,
         std: std_store,
-        cc: resolve_cc_str(None, cfg_cc),
+        cc: cfg_cc,
         path: DEFAULT_PATH,
         runtime: ["clang", "shell"],
     )

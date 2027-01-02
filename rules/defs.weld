@@ -92,11 +92,20 @@ fn stage_workspace_files(
     return [ws_file, spec_file]
 }
 
-fn package_hidden_inputs(tc: any, ws_file: Artifact, packages: Vec<BloodPackage>, data: Vec<File> = [], include_wasm_ld: bool = false) -> Vec<Artifact> {
+fn package_hidden_inputs(
+    tc: any,
+    ws_file: Artifact,
+    packages: Vec<BloodPackage>,
+    data: Vec<File> = [],
+    include_srcs: bool = true,
+    include_cc: bool = true,
+    include_wasm_ld: bool = false,
+) -> Vec<Artifact> {
     let manifests = [pkg.manifest for pkg in packages]
-    let srcs = tset(children: [pkg.srcs for pkg in packages])
+    let srcs = if include_srcs { tset(children: [pkg.srcs for pkg in packages]) } else { [] }
+    let cc_outs = if include_cc { tc.cc_outputs } else { [] }
     let ld_outs = if include_wasm_ld { tc.wasm_ld_outputs } else { [] }
-    return [tc.blood, tc.sysroot, tc.std_store, ws_file] + tc.cc_outputs + ld_outs + manifests + srcs + data
+    return [tc.blood, tc.std_store, ws_file] + cc_outs + ld_outs + manifests + srcs + data
 }
 
 fn runner_cmd(
@@ -127,14 +136,14 @@ fn build_check_stamp(ctx, tc: any, packages: Vec<BloodPackage>) -> Artifact {
     return ctx.actions.run(
         category: "blood_check",
         cmd: runner_cmd(tc, staged[1], "check", out: "$(out)"),
-        hidden: package_hidden_inputs(tc, staged[0], packages),
-        env: tc_mod.toolchain_env(tc),
+        hidden: package_hidden_inputs(tc, staged[0], packages, include_cc: false),
+        env: tc_mod.toolchain_env(tc, include_cc: false),
         runtime: tc.runtime,
         out: "_${ctx.name}/check.ok",
     )
 }
 
-// Defines a Blood library package; building it runs `blood check` unless `check: false`.
+// Defines a Blood library package; exposes a `[check]` sub-target running `blood check` unless `check: false`.
 rule blood_library(
     srcs: Vec<File>,
     deps: Vec<Dep> = [],
@@ -396,7 +405,7 @@ test_rule blood_test(
     let tc = toolchain.BloodToolchainInfo
     let staged = stage_workspace_files(ctx, packages, grants: grants, data: data)
     let env = tc_mod.toolchain_env(tc)
-    let discover_cmd = runner_cmd(tc, staged[1], "test-discover", package_dir: ctx.label.package)
+    let discover_cmd = runner_cmd(tc, staged[1], "test-discover", extra_args: [pkg_name], package_dir: ctx.label.package)
     let batch_cmd = runner_cmd(tc, staged[1], "test-batch", package_dir: ctx.label.package)
     let run_cmd = runner_cmd(
         tc,
@@ -407,9 +416,8 @@ test_rule blood_test(
         trailing_separator: true,
     )
     let blood_srcs = tset(children: [pkg.srcs for pkg in packages])
-    let hidden = package_hidden_inputs(tc, staged[0], packages, data: data)
-    let map_inputs = [tc.runner, staged[1]] + hidden
     let covered = [src for src in blood_srcs if !pkg_mod.contains(data, src)]
+    let shared_hidden = [tc.runner, staged[1]] + package_hidden_inputs(tc, staged[0], packages, data: data, include_srcs: false)
     ctx.actions.map(
         category: "blood_test",
         identifier: "cases",
@@ -417,13 +425,14 @@ test_rule blood_test(
         batch_cmd: batch_cmd,
         env: env,
         runtime: tc.runtime,
-        inputs: map_inputs,
+        inputs: covered,
+        hidden: shared_hidden,
         fingerprint_covered_inputs: covered,
         batch: true,
     )
     return [
         DefaultInfo { outputs: [] },
-        RunInfo { args: run_cmd, hidden: map_inputs },
+        RunInfo { args: run_cmd, hidden: shared_hidden + covered },
     ]
 }
 
@@ -455,8 +464,8 @@ test_rule blood_lint(
                 "lint",
                 extra_args: targets.lint_args(pkg_name, dead: dead, entries: entries),
             ),
-            hidden: package_hidden_inputs(tc, staged[0], packages),
-            env: tc_mod.toolchain_env(tc),
+            hidden: package_hidden_inputs(tc, staged[0], packages, include_cc: false),
+            env: tc_mod.toolchain_env(tc, include_cc: false),
             runtime: tc.runtime,
             run_from_project_root: true,
         },
@@ -484,7 +493,7 @@ rule blood_lint_fix(
         out: "_${ctx.name}/writeback.tsv",
         content: [[src, "\t$pkg_name\t${src.short_path}\t${ctx.label.package}\n"] for src in srcs],
     )
-    let hidden = [writeback] + package_hidden_inputs(tc, staged[0], packages)
+    let hidden = [writeback] + package_hidden_inputs(tc, staged[0], packages, include_cc: false)
     return [
         DefaultInfo { outputs: [] },
         RunInfo {
@@ -494,7 +503,6 @@ rule blood_lint_fix(
                 "lint-fix",
                 out: writeback,
                 extra_args: targets.lint_args(pkg_name, fix: true),
-                cc: tc.cc,
             ),
             hidden: hidden,
         },
@@ -515,8 +523,8 @@ test_rule blood_check_test(
         DefaultInfo { outputs: [] },
         TestInfo {
             command: runner_cmd(tc, staged[1], "check"),
-            hidden: package_hidden_inputs(tc, staged[0], packages),
-            env: tc_mod.toolchain_env(tc),
+            hidden: package_hidden_inputs(tc, staged[0], packages, include_cc: false),
+            env: tc_mod.toolchain_env(tc, include_cc: false),
             runtime: tc.runtime,
             run_from_project_root: true,
         },

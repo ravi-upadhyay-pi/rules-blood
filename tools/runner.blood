@@ -17,6 +17,7 @@ const EXEC_MODE_MASK: u16 = 0x49
 const DIR_MODE_PRIVATE: u32 = 0x1c0
 const MAX_TEMP_ATTEMPTS: u64 = 1000
 const SUPPORTED_IR_SCHEMA_PREFIX: str = "b2.seed.ir."
+const STAGED_MARKER: str = ".staged"
 
 const MISSING_WASM_LD_HINT: str = """
 rules_blood: WebAssembly targets need `wasm-ld`, and none was configured or found on PATH.
@@ -120,11 +121,15 @@ pub fn parent_dir_or_dot(path: str) -> str {
     if p.is_empty() { "." } else { p }
 }
 
+priv fn strip_trailing_cr(line: str) -> str {
+    if line.ends_with("\r") { line[0..(line.len() - 1)].clone() } else { line.clone() }
+}
+
 /// Splits a staging or writeback TSV line, stripping any trailing `\r`.
 /// Accepts `<src>\t<dst>` or `<src>\t<dst_dir>\t<short_path>\t<strip_prefix>`.
 /// Returns `.None` for blank lines, malformed lines, or entries with empty required fields.
 pub fn parse_tsv_line(line: str) -> Option<(str, str)> {
-    let trimmed = if line.ends_with("\r") { line[0..(line.len() - 1)].clone() } else { line.clone() }
+    let trimmed = strip_trailing_cr(line)
     if trimmed.is_empty() { return .None }
     let parts = trimmed.split("\t")
     if parts.len() == 2 {
@@ -198,6 +203,14 @@ priv fn path_is_file(path: str) -> bool needs { std.sys.Fs } {
     }
 }
 
+priv fn path_is_dir(path: str) -> bool needs { std.sys.Fs } {
+    if stat_follow_opt(path) is .Some(st) {
+        st.kind is .Dir
+    } else {
+        false
+    }
+}
+
 /// Resolves a tool path or command name to an executable file without probing host directories.
 /// Values containing `/` are resolved relative to `cwd` and verified executable; bare names are looked up on `PATH`.
 pub fn resolve_executable(cwd: str, raw: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
@@ -259,15 +272,32 @@ priv fn write_file_in_place(path: str, bytes: [u8]) needs { std.sys.Fs } fails {
     close_res?
 }
 
-/// Copies a single file to `dst` after resolving symlinks so the staged copy is a regular writable file.
-pub fn copy_file_deref(src: str, dst: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn is_hardlink_fallback_error(kind: std.sys.IoKind) -> bool {
+    match kind {
+        .Other { code } => code == std.os.EXDEV || code == std.os.ENOTSUP
+        _ => false
+    }
+}
+
+/// Stages a single file to `dst` after resolving symlinks so `dst` is a regular file.
+/// Hardlinks by default; copies when `copy` is true or hardlinking fails with `EXDEV`/`ENOTSUP`.
+pub fn copy_file_deref(src: str, dst: str, copy: bool = false) needs { std.sys.Fs } fails { std.sys.IoError } {
     let resolved = std.sys.Fs.resolve(src)?
+    if !copy {
+        let linked = try std.sys.Fs.link_os(std.path.OsPath.from_str(resolved), std.path.OsPath.from_str(dst))
+        match linked {
+            .Ok(_) => return
+            .Err(err) => {
+                if !is_hardlink_fallback_error(err.kind) { fail err }
+            }
+        }
+    }
     let bytes = std.sys.Fs.read(resolved)?
     write_file_in_place(dst, bytes)?
 }
 
-/// Recursively copies `src_dir` into `dst_dir`, dereferencing both directory and file symlinks.
-pub fn copy_dir_deref(src_dir: str, dst_dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+/// Recursively stages `src_dir` into `dst_dir`, dereferencing both directory and file symlinks.
+pub fn copy_dir_deref(src_dir: str, dst_dir: str, copy: bool = false) needs { std.sys.Fs } fails { std.sys.IoError } {
     let resolved_dir = std.sys.Fs.resolve(src_dir)?
     std.sys.Fs.make_dir_all(dst_dir)?
     let entries = std.sys.Fs.list(resolved_dir)?
@@ -276,16 +306,16 @@ pub fn copy_dir_deref(src_dir: str, dst_dir: str) needs { std.sys.Fs } fails { s
         let child_dst = std.path.join(dst_dir, entry.name)
         let st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(child_src))?
         if st.kind is .Dir {
-            copy_dir_deref(child_src, child_dst)?
+            copy_dir_deref(child_src, child_dst, copy)?
         } else {
-            copy_file_deref(child_src, child_dst)?
+            copy_file_deref(child_src, child_dst, copy)?
         }
     }
 }
 
 /// Reads the TSV staging manifest at `spec_abs` and materializes all files and directories under `ws`.
-/// Directory entries copy their contents directly into the destination entry's parent directory.
-pub fn stage_workspace(cwd: str, spec_abs: str, ws: str) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+/// Directory entries stage their contents directly into the destination entry's parent directory.
+pub fn stage_workspace(cwd: str, spec_abs: str, ws: str, copy: bool = false) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
     let spec_text = std.sys.Fs.read_text(spec_abs)?
     for line in spec_text.lines() {
         let .Some(pair) = parse_tsv_line(line) else { continue }
@@ -296,9 +326,9 @@ pub fn stage_workspace(cwd: str, spec_abs: str, ws: str) needs { std.sys.Fs } fa
         let st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(src_path))?
         // A directory adds its contents to the package root.
         if st.kind is .Dir {
-            copy_dir_deref(src_path, dst_parent)?
+            copy_dir_deref(src_path, dst_parent, copy)?
         } else {
-            copy_file_deref(src_path, dst_path)?
+            copy_file_deref(src_path, dst_path, copy)?
         }
     }
 }
@@ -631,15 +661,35 @@ priv fn is_supported_mode(mode: str) -> bool {
     }
 }
 
+/// Collects relative covered source paths from `spec_abs` for uncovered-case fallbacks.
+/// Excludes generated manifests (`workspace.blood`, `*/package.blood`) and `data` entries,
+/// which live in `hidden` and are already hashed into Weld's mapped-test scope.
 priv fn collect_fallback_inputs(spec_abs: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
     let spec_text = std.sys.Fs.read_text(spec_abs)?
+    let data_srcs: Set<str> = Set.new()
+    let candidates: Vec<str> = []
+    for line in spec_text.lines() {
+        let trimmed = strip_trailing_cr(line)
+        if trimmed.is_empty() { continue }
+        let parts = trimmed.split("\t")
+        if parts.len() == 2 {
+            if parts[0].is_empty() || parts[1].is_empty() || std.path.is_abs(parts[0]) { continue }
+            if parts[1] == "workspace.blood" || parts[1].ends_with("/package.blood") { continue }
+            candidates.push(parts[0].clone())
+        } else if parts.len() == 4 {
+            if parts[0].is_empty() || parts[2].is_empty() || std.path.is_abs(parts[0]) { continue }
+            if parts[1].is_empty() {
+                let _ = data_srcs.insert(parts[0].clone())
+            } else {
+                candidates.push(parts[0].clone())
+            }
+        }
+    }
     let seen: Set<str> = Set.new()
     let inputs: Vec<str> = []
-    for line in spec_text.lines() {
-        let .Some(pair) = parse_tsv_line(line) else { continue }
-        if std.path.is_abs(pair.0) { continue }
-        if seen.insert(pair.0.clone()) {
-            inputs.push(pair.0)
+    for src in candidates {
+        if !data_srcs.contains(src) && seen.insert(src.clone()) {
+            inputs.push(src.clone())
         }
     }
     inputs.sort()
@@ -725,8 +775,13 @@ priv fn run_raw_capture(
     move env: std.sys.EnvMap,
     work_root: str,
 ) -> std.sys.Output needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
-    let stdout_path = std.path.join(work_root, "child.stdout")
-    let stderr_path = std.path.join(work_root, "child.stderr")
+    let pid = std.sys.Process.pid()
+    let stdout_path = std.path.join(work_root, "child.$pid.stdout")
+    let stderr_path = std.path.join(work_root, "child.$pid.stderr")
+    defer {
+        let _ = try std.sys.Fs.remove(stdout_path)
+        let _ = try std.sys.Fs.remove(stderr_path)
+    }
     let cmd = std.sys.RawCommand {
         argv: move argv,
         cwd: ws.clone(),
@@ -762,7 +817,6 @@ priv fn exec_test_discover(
     let .Some(raw_manifest_path) = std.sys.Env.var_non_empty("WELD_MANIFEST") else {
         fail RunnerError { code: 2, message: "rules_blood: WELD_MANIFEST is not set for test-discover" }
     }
-    let fallback_inputs = collect_fallback_inputs(spec_abs)?
     let argv: Vec<std.bytes.Bytes> = []
     argv.push(str_to_bytes(blood_abs))
     argv.push(str_to_bytes("test"))
@@ -785,6 +839,8 @@ priv fn exec_test_discover(
         print_receipt_failure(receipt, out.stderr)
         return if rc != 0 { rc } else { 1 }
     }
+    let needs_fallback = receipt.choices.any { choice => choice.cone.is_empty() }
+    let fallback_inputs: Vec<str> = if needs_fallback { collect_fallback_inputs(spec_abs)? } else { [] }
     let manifest = build_discover_manifest(receipt, fallback_inputs)?
     write_text_creating_parents(abs_path(base_dir, raw_manifest_path), std.json.encode(manifest))?
     0
@@ -857,11 +913,28 @@ priv fn run_runner(req: RunnerRequest) -> u8 needs { std.sys.Env, std.sys.Fs, st
     let spec_abs = abs_path(base_dir, req.stage_spec)
     let resolved_cc = resolve_cc(base_dir, req.cc)?
     let resolved_wasm_ld = resolve_wasm_ld(base_dir, req.mode, req.extra_args)?
-    let work_root = create_temp_dir("rules_blood")?
-    defer cleanup_dir(work_root)
+    let is_map_mode = req.mode == "test-discover" || req.mode == "test-batch"
+    let map_scratch: Option<str> = if is_map_mode { std.sys.Env.var_non_empty("WELD_MAP_SCRATCH") } else { .None }
+    let (work_root, owns_work_root) = match map_scratch {
+        .Some(dir) => {
+            let resolved = abs_path(base_dir, dir)
+            std.sys.Fs.make_dir_all(resolved)?
+            (resolved, false)
+        }
+        .None => (create_temp_dir("rules_blood")?, true)
+    }
+    defer if owns_work_root { cleanup_dir(work_root) }
     let ws = std.path.join(work_root, "ws")
-    std.sys.Fs.make_dir_all(ws)?
-    stage_workspace(base_dir, spec_abs, ws)?
+    let db_dir = std.path.join(work_root, "db")
+    let staged_marker = std.path.join(work_root, STAGED_MARKER)
+    let already_staged = req.mode == "test-batch" && !owns_work_root && path_is_file(staged_marker) && path_is_dir(ws) && path_is_dir(db_dir)
+    if !already_staged {
+        std.sys.Fs.make_dir_all(ws)?
+        stage_workspace(base_dir, spec_abs, ws, req.mode == "lint-fix")?
+        if !owns_work_root {
+            write_text_creating_parents(staged_marker, "")?
+        }
+    }
     let env = build_runner_env(req, base_dir, work_root, std_store_abs, resolved_cc, resolved_wasm_ld)?
     if req.mode == "test-discover" {
         return exec_test_discover(req, base_dir, spec_abs, blood_abs, ws, work_root, move env)?
@@ -1230,30 +1303,16 @@ priv fn exec_ir_manifest(manifest_path: str, out_path: str) -> u8 needs { std.sy
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         let args = std.os.args()
-        if args.len() == 3 && args[0] == "ir-manifest" {
-            return try {
-                exec_ir_manifest(args[1], args[2])?
-            } catch {
-                RunnerError { code, message } => {
-                    std.sys.Stdio.eprintln(message)
-                    code
-                }
-                std.sys.IoError { kind, path } => {
-                    std.sys.Stdio.eprintln("rules_blood: io error ($kind) on $path")
-                    1
-                }
-                std.Malformed { .. } => {
-                    std.sys.Stdio.eprintln("rules_blood: invalid UTF-8 in IR manifest")
-                    1
-                }
-            }
-        }
-        let .Some(req) = parse_request(args) else {
-            std.sys.Stdio.eprintln("usage: blood-runner <blood_bin> <sysroot_k2> <stage_spec> <mode> <out_or_stamp> [--package-dir <rel>] [--cc <path>] [-- <extra_args...>]")
-            return 2
-        }
+        let is_ir_manifest = args.len() == 3 && args[0] == "ir-manifest"
         try {
-            run_runner(req)?
+            if is_ir_manifest {
+                exec_ir_manifest(args[1], args[2])?
+            } else if parse_request(args) is .Some(req) {
+                run_runner(req)?
+            } else {
+                std.sys.Stdio.eprintln("usage: blood-runner <blood_bin> <sysroot_k2> <stage_spec> <mode> <out_or_stamp> [--package-dir <rel>] [--cc <path>] [-- <extra_args...>]")
+                2
+            }
         } catch {
             RunnerError { code, message } => {
                 std.sys.Stdio.eprintln(message)
@@ -1264,7 +1323,8 @@ pub fn main() -> u8 {
                 1
             }
             std.Malformed { .. } => {
-                std.sys.Stdio.eprintln("rules_blood: invalid UTF-8 in staging or environment data")
+                let context = if is_ir_manifest { "IR manifest" } else { "staging or environment data" }
+                std.sys.Stdio.eprintln("rules_blood: invalid UTF-8 in $context")
                 1
             }
         }

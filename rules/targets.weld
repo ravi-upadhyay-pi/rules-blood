@@ -1,23 +1,18 @@
 // Pure Weldlang Blood target triples, emit modes, and compiler flag builders.
 
+load("//rules:package.weld", pkg_mod)
+
 const TARGET_WASM32 = "wasm32-unknown-unknown"
 const EXECUTABLE_EMITS = ["", "exe"]
 const LIBRARY_EMITS = ["cdylib", "dylib", "staticlib"]
 const WASM_REQUIRED_LD_FLAGS = ["--export-memory"]
-
-fn contains(items: Vec<str>, value: str) -> bool {
-    for item in items {
-        if item == value { return true }
-    }
-    return false
-}
 
 fn is_wasm_target(target: str) -> bool {
     return target == TARGET_WASM32 || target == "wasm32-wasip1" || target == "wasm32-wasi"
 }
 
 fn is_library_emit(emit: str) -> bool {
-    return contains(LIBRARY_EMITS, emit)
+    return pkg_mod.contains(LIBRARY_EMITS, emit)
 }
 
 fn is_ir_emit(emit: str) -> bool {
@@ -25,7 +20,7 @@ fn is_ir_emit(emit: str) -> bool {
 }
 
 fn is_native_executable(target: str, emit: str) -> bool {
-    return target == "" && contains(EXECUTABLE_EMITS, emit)
+    return target == "" && pkg_mod.contains(EXECUTABLE_EMITS, emit)
 }
 
 fn can_use_sharded_ir(target: str, emit: str, release: bool, any_allow_ffi: bool) -> bool {
@@ -48,7 +43,7 @@ fn build_entry(pkg_name: str, entry: str = "", emit: str = "") -> str {
 }
 
 fn wasm_ld_flags(ld_flags: Vec<str> = []) -> Vec<str> {
-    let missing = [req for req in WASM_REQUIRED_LD_FLAGS if !contains(ld_flags, req)]
+    let missing = [req for req in WASM_REQUIRED_LD_FLAGS if !pkg_mod.contains(ld_flags, req)]
     return ld_flags + missing
 }
 
