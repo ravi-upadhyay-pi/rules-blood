@@ -1,0 +1,99 @@
+// Load-time unit checks for the pure Weldlang rule helpers under `//rules`.
+
+load("//rules:package.weld", pkg_mod)
+load("//rules:pkgs.weld", pkgs)
+load("//rules:targets.weld", targets)
+load("//rules:toolchain.weld", tc_mod)
+
+fn assert_eq(actual: any, expected: any, label: str) {
+    if actual != expected {
+        fail("$label: expected $expected, got $actual")
+    }
+}
+
+fn check_toolchain() {
+    let checksums = tc_mod.resolve_toolchain_checksums(tc_mod.DEFAULT_BLOOD_VERSION)
+    for platform in tc_mod.BLOOD_PLATFORMS {
+        if checksums[platform] == "" {
+            fail("Missing checksum for platform $platform")
+        }
+    }
+    assert_eq(
+        tc_mod.toolchain_archive_name("0.0.22", "linux-x86_64"),
+        "blood-0.0.22-linux-x86_64.tar.gz",
+        "toolchain_archive_name",
+    )
+    assert_eq(
+        tc_mod.toolchain_download_url("0.0.22", "macos-arm64"),
+        "https://github.com/anomalyco/blood/releases/download/v0.0.22/blood-0.0.22-macos-arm64.tar.gz",
+        "toolchain_download_url",
+    )
+    assert_eq(tc_mod.RUNNER_PACKAGE_NAME, "blood_runner", "runner_package_name")
+    assert_eq(tc_mod.RUNNER_ENTRY, "blood_runner.main", "runner_entry")
+    assert_eq(tc_mod.RUNNER_CAPS, ["Env", "Fs", "Process", "Stdio"], "runner_caps")
+}
+
+fn check_targets() {
+    assert_eq(targets.is_wasm_target(targets.TARGET_WASM32), true, "is_wasm_target_true")
+    assert_eq(targets.is_wasm_target("x86_64-unknown-linux-gnu"), false, "is_wasm_target_false")
+    assert_eq(targets.is_library_emit("cdylib"), true, "is_library_emit_cdylib")
+    assert_eq(targets.is_library_emit("exe"), false, "is_library_emit_exe")
+    assert_eq(targets.is_native_executable("", ""), true, "is_native_executable_default")
+    assert_eq(targets.is_native_executable(targets.TARGET_WASM32, "cdylib"), false, "is_native_executable_wasm")
+    assert_eq(targets.is_native_executable("", "ir"), false, "is_native_executable_ir")
+    assert_eq(targets.is_ir_emit("ir"), true, "is_ir_emit_true")
+    assert_eq(targets.is_ir_emit("exe"), false, "is_ir_emit_false")
+    assert_eq(targets.can_use_sharded_ir("", "", true, false), true, "can_use_sharded_ir_release_native")
+    assert_eq(targets.can_use_sharded_ir("", "", false, false), false, "can_use_sharded_ir_dev_false")
+    assert_eq(targets.can_use_sharded_ir("", "", true, true), false, "can_use_sharded_ir_ffi_false")
+    assert_eq(targets.can_use_sharded_ir("", "ir", true, false), false, "can_use_sharded_ir_ir_false")
+    assert_eq(targets.can_use_sharded_ir(targets.TARGET_WASM32, "cdylib", true, false), false, "can_use_sharded_ir_wasm_false")
+    assert_eq(targets.default_output_name("app", target: targets.TARGET_WASM32), "app.wasm", "default_output_name_wasm")
+    assert_eq(targets.default_output_name("app", target: targets.TARGET_WASM32, out: "custom.wasm"), "custom.wasm", "default_output_name_override")
+    assert_eq(targets.manifest_entry("app"), "app.main", "manifest_entry_exe")
+    assert_eq(targets.manifest_entry("app", emit: "cdylib"), "", "manifest_entry_cdylib")
+    assert_eq(targets.build_entry("app", emit: "cdylib"), "app", "build_entry_cdylib")
+    assert_eq(targets.wasm_ld_flags(["--initial-memory=65536"]), ["--initial-memory=65536", "--export-memory"], "wasm_ld_flags_adds_export")
+    assert_eq(targets.wasm_ld_flags(["--export-memory"]), ["--export-memory"], "wasm_ld_flags_no_dup")
+    assert_eq(targets.effective_allow_ffi(false, ["sym"], []), true, "effective_allow_ffi_symbols")
+    assert_eq(targets.effective_allow_ffi(false, [], []), false, "effective_allow_ffi_false")
+    assert_eq(
+        targets.build_compiler_args("app", target: targets.TARGET_WASM32, emit: "cdylib", release: true),
+        ["app", "--target", "wasm32-unknown-unknown", "--emit", "cdylib", "--release"],
+        "build_compiler_args_wasm_release",
+    )
+    assert_eq(
+        targets.build_compiler_args("app", release: false),
+        ["app.main", "--dev"],
+        "build_compiler_args_native_dev",
+    )
+    assert_eq(
+        targets.build_compiler_args("app", emit: "ir", release: false),
+        ["app.main", "--emit", "ir"],
+        "build_compiler_args_ir_no_dev",
+    )
+    assert_eq(
+        targets.runner_args("blood", "sysroot.k2", "stage.tsv", "test", "", extra_args: ["-k", "foo"], package_dir: "sub/pkg", cc: "/usr/bin/clang"),
+        ["blood", "sysroot.k2", "stage.tsv", "test", "", "--package-dir", "sub/pkg", "--cc", "/usr/bin/clang", "--", "-k", "foo"],
+        "runner_args_nested_package_dir_and_cc",
+    )
+    assert_eq(
+        targets.lint_args("app", fix: true, dead: true, entries: ["app.main"]),
+        ["--fix", "--dead", "--entry=app.main", "app"],
+        "lint_args_fix_dead_with_entries",
+    )
+}
+
+fn check_pkgs() {
+    assert_eq(pkgs.pkgs_download_url("0.0.22"), "https://github.com/anomalyco/blood/archive/refs/tags/v0.0.22.tar.gz", "pkgs_download_url")
+    for meta in pkgs.FIRST_PARTY_PACKAGES {
+        pkg_mod.validate_caps(meta.caps)
+    }
+    assert_eq(pkgs.resolve_pkgs_sha256(pkgs.DEFAULT_BLOOD_VERSION) != "", true, "resolve_pkgs_sha256")
+}
+
+fn check_core() {
+    check_toolchain()
+    check_targets()
+    check_pkgs()
+}

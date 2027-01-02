@@ -1,0 +1,165 @@
+// Native Weldlang test helper rules for `tests/BUILD`.
+
+load("//rules:package.weld", pkg_mod)
+load("//rules:targets.weld", targets)
+load("//rules:toolchain.weld", tc_mod)
+
+rule copy_executable(src: Dep, out: str) {
+    let copied = ctx.actions.copy(src: src.outputs[0], out: out, executable: true)
+    return [DefaultInfo { outputs: [copied] }, RunInfo { args: [copied] }]
+}
+
+test_rule run_test(
+    exe: Option<Dep> = None,
+    args: Vec<any> = [],
+    data: Vec<Dep> = [],
+    tools: Vec<Dep> = [],
+) {
+    let tool_outputs = tset(children: [t.outputs for t in tools])
+    let data_outputs = tset(children: [d.outputs for d in data])
+    let cmd = if exe != None {
+        exe.RunInfo.args + args
+    } else {
+        args
+    }
+    let exe_hidden = if exe != None { exe.RunInfo.hidden } else { [] }
+    return [
+        DefaultInfo { outputs: [] },
+        TestInfo {
+            command: cmd,
+            hidden: exe_hidden + tool_outputs + data_outputs,
+            env: { PATH: tc_mod.DEFAULT_PATH },
+            runtime: ["clang", "shell"],
+            run_from_project_root: true,
+        },
+    ]
+}
+
+test_rule run_tool_test(
+    tool: Dep,
+    args: Vec<any> = [],
+    data: Vec<Dep> = [],
+    tools: Vec<Dep> = [],
+) {
+    let tool_outputs = tset(children: [t.outputs for t in tools])
+    let data_outputs = tset(children: [d.outputs for d in data])
+    return [
+        DefaultInfo { outputs: [] },
+        TestInfo {
+            command: [tool.outputs[0]] + args,
+            hidden: tool_outputs + data_outputs,
+            env: { PATH: tc_mod.DEFAULT_PATH },
+            runtime: ["clang", "shell"],
+            run_from_project_root: true,
+        },
+    ]
+}
+
+test_rule run_lint_fix_test(
+    lint_check: Dep,
+    fixture: Dep,
+    dirty_dep: Dep,
+    dirty_fix: Dep,
+) {
+    return [
+        DefaultInfo { outputs: [] },
+        TestInfo {
+            command: [lint_check.outputs[0], "--fix", fixture.outputs[0], dirty_dep.outputs[0]] + dirty_fix.RunInfo.args,
+            hidden: fixture.outputs + dirty_dep.outputs + dirty_fix.RunInfo.hidden,
+            env: { PATH: tc_mod.DEFAULT_PATH },
+            runtime: ["clang", "shell"],
+            run_from_project_root: true,
+        },
+    ]
+}
+
+test_rule run_wasm_simd_test(
+    checker: Dep,
+    wasm: Dep,
+    wasm_no_simd: Dep,
+) {
+    return [
+        DefaultInfo { outputs: [] },
+        TestInfo {
+            command: [checker.outputs[0], wasm.outputs[0], wasm_no_simd.outputs[0]],
+            hidden: wasm.outputs + wasm_no_simd.outputs,
+            env: { PATH: tc_mod.DEFAULT_PATH },
+            runtime: ["clang", "shell"],
+            run_from_project_root: true,
+        },
+    ]
+}
+
+test_rule blood_lint_expect_fail(
+    srcs: Vec<File>,
+    expected_symbol: str,
+    entries: Vec<str> = [],
+    package_name: str = "",
+    toolchain: ExecDep = tc_mod.default_toolchain_label(),
+    lint_check: Dep = "//tests:lint_check",
+) {
+    let pkg_name = if package_name != "" { package_name } else { ctx.name }
+    let manifest = ctx.actions.write(
+        out: "_${ctx.name}/package.blood",
+        content: pkg_mod.render_package_blood(pkg_name),
+    )
+    let ws_file = ctx.actions.write(
+        out: "_${ctx.name}/workspace.blood",
+        content: pkg_mod.render_workspace_blood([pkg_name]),
+    )
+    let self_pkg = {
+        "label": ctx.label.raw_target,
+        "pkg_name": pkg_name,
+        "pkg_dir": ctx.label.package,
+        "manifest": manifest,
+        "allow_ffi": false,
+        "caps": [],
+        "srcs": srcs,
+    }
+    let spec_file = ctx.actions.write(
+        out: "_${ctx.name}/stage.tsv",
+        content: pkg_mod.stage_entries(ws_file, [self_pkg]),
+        with_inputs: true,
+    )
+    let tc = toolchain.BloodToolchainInfo
+    let cmd = [
+        lint_check.outputs[0],
+        "--expect-dead",
+        expected_symbol,
+        tc.runner,
+    ] + targets.runner_args(
+        tc.blood,
+        tc.sysroot,
+        spec_file,
+        "lint",
+        extra_args: targets.lint_args(pkg_name, dead: true, entries: entries),
+    )
+    return [
+        DefaultInfo { outputs: [] },
+        TestInfo {
+            command: cmd,
+            hidden: [tc.blood, tc.sysroot, tc.std_store, ws_file, manifest] + tc.cc_outputs + srcs,
+            env: tc_mod.toolchain_env(tc),
+            runtime: tc.runtime,
+            run_from_project_root: true,
+        },
+    ]
+}
+
+test_rule same_artifact_test(
+    target: Dep,
+    exec_target: ExecDep,
+) {
+    if target.outputs == [] {
+        fail("${target.label.raw_target} has no outputs to compare")
+    }
+    if target.outputs != exec_target.outputs {
+        fail("${target.label.raw_target} produced different artifacts for target and exec")
+    }
+    return [
+        DefaultInfo { outputs: [] },
+        TestInfo {
+            command: ["/usr/bin/true"],
+        },
+    ]
+}

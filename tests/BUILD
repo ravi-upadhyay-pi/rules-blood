@@ -1,125 +1,82 @@
-load("//rules:defs.bzl", "blood_binary", "blood_check_test", "blood_library", "blood_lint", "blood_lint_fix", "blood_test", "blood_wasm")
-load(":lint_test_rules.bzl", "blood_lint_expect_fail")
-load(":run_test.bzl", "run_test")
-load(":shared_targets.bzl", "declare_shared_targets")
-load(":starlark_core_test.bzl", "check_starlark_core")
-load(":toolchain_test_rules.bzl", "same_artifact_test")
+load("//rules:defs.weld", blood)
+load(":core_test.weld", core_test)
+load(":helpers.weld", helpers)
+load(":shared_targets.weld", shared)
 
-check_starlark_core()
+core_test.check_core()
 
-declare_shared_targets(
-    blood_binary = blood_binary,
-    blood_check_test = blood_check_test,
-    blood_library = blood_library,
-    blood_lint = blood_lint,
-    blood_lint_fix = blood_lint_fix,
-    blood_test = blood_test,
-    blood_wasm = blood_wasm,
+shared.declare_shared_targets()
+
+// Materialize the runner binary with filename `runner` as expected by `runner_tests.blood`.
+helpers.copy_executable(
+    name: "runner",
+    src: "//tools:runner",
+    out: "runner",
 )
 
-# Materialize the runner binary with filename `runner` as expected by `runner_tests.blood`.
-export_file(
-    name = "runner",
-    src = "//tools:runner",
-    out = "runner",
+blood.blood_test(
+    name: "runner_test",
+    caps: ["Env", "Fs", "Process"],
+    data: [":runner"],
+    package_name: "runner_tests",
+    srcs: ["runner_tests.blood"],
 )
 
-blood_test(
-    name = "runner_test",
-    caps = ["Env", "Fs", "Process"],
-    data = [":runner"],
-    package_name = "runner_tests",
-    srcs = ["runner_tests.blood"],
+blood.blood_lint(
+    name: "runner_test_lint",
+    caps: ["Env", "Fs", "Process"],
+    dead: true,
+    package_name: "runner_tests",
+    srcs: ["runner_tests.blood"],
 )
 
-blood_lint(
-    name = "runner_test_lint",
-    caps = ["Env", "Fs", "Process"],
-    dead = True,
-    package_name = "runner_tests",
-    srcs = ["runner_tests.blood"],
+// Otherwise a project that builds Blood programs and also runs Blood build tools downloads the compiler twice.
+helpers.same_artifact_test(
+    name: "toolchain_is_shared_test",
+    exec_target: "//tools:runner",
+    target: "//tools:runner",
 )
 
-# Otherwise a project that builds Blood programs and also runs Blood build tools downloads the compiler twice.
-same_artifact_test(
-    name = "toolchain_is_shared_test",
-    target = "//tools:runner",
+helpers.run_tool_test(
+    name: "binary_test",
+    tool: ":hello_bin",
 )
 
-run_test(
-    name = "starlark_purity_test",
-    command = [
-        "$(location :starlark_purity)",
-        "--core",
-        "starlark",
-        "--adapter",
-        "rules",
-    ],
-    data = [
-        "//starlark:rules",
-        "//rules:rules",
-    ],
-    tools = [":starlark_purity"],
+helpers.run_tool_test(
+    name: "binary_release_test",
+    tool: ":hello_bin_release",
 )
 
-run_test(
-    name = "binary_test",
-    command = ["$(location :hello_bin)"],
-    tools = [":hello_bin"],
+// Verify `blood_test` exposes `RunInfo` so targets can also be executed via `weld run`.
+helpers.run_test(
+    name: "runnable_test_check",
+    exe: ":data_pkg_root_test",
 )
 
-run_test(
-    name = "binary_release_test",
-    command = ["$(location :hello_bin_release)"],
-    tools = [":hello_bin_release"],
-)
-
-# Verify `blood_test` exposes `RunInfo` so targets can also be executed via `weld run`.
-run_test(
-    name = "runnable_test_check",
-    exe = ":data_pkg_root_test",
-)
-
-blood_lint_expect_fail(
-    name = "lint_dead_dirty_test",
-    entries = ["lint_dead_dirty.entry"],
-    expected_symbol = "unused_helper",
-    package_name = "lint_dead_dirty",
-    srcs = ["lint_dead_dirty.blood"],
+helpers.blood_lint_expect_fail(
+    name: "lint_dead_dirty_test",
+    entries: ["lint_dead_dirty.entry"],
+    expected_symbol: "unused_helper",
+    package_name: "lint_dead_dirty",
+    srcs: ["lint_dead_dirty.blood"],
 )
 
 export_file(
-    name = "lint_fix_fixture",
-    src = "lint_fix_fixture.blood",
-    mode = "reference",
+    name: "lint_fix_fixture",
+    src: "lint_fix_fixture.blood",
 )
 
-run_test(
-    name = "lint_fix_test",
-    command = [
-        "$(location :lint_check)",
-        "--fix",
-        "$(location :lint_fix_fixture)",
-        "$(location :lint_dirty_dep)",
-    ],
-    data = [
-        ":lint_dirty_dep",
-        ":lint_fix_fixture",
-    ],
-    exe = ":lint_dirty_fix",
-    tools = [":lint_check"],
+helpers.run_lint_fix_test(
+    name: "lint_fix_test",
+    dirty_dep: ":lint_dirty_dep",
+    dirty_fix: ":lint_dirty_fix",
+    fixture: ":lint_fix_fixture",
+    lint_check: ":lint_check",
 )
 
-run_test(
-    name = "wasm_simd_test",
-    command = [
-        "$(location :wasm_simd_check)",
-        "$(location :media_wasm)",
-        "$(location :media_wasm_no_simd)",
-    ],
-    data = [
-        ":media_wasm",
-        ":media_wasm_no_simd",
-    ],
-    tools = [":wasm_simd_check"],
+helpers.run_wasm_simd_test(
+    name: "wasm_simd_test",
+    checker: ":wasm_simd_check",
+    wasm: ":media_wasm",
+    wasm_no_simd: ":media_wasm_no_simd",
 )

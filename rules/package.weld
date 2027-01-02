@@ -1,0 +1,118 @@
+// Pure Weldlang helpers for Blood package/workspace manifests and staging.
+
+// Every capability that `package.blood` accepts in Blood 0.0.22.
+const VALID_CAPS = ["Clock", "Db", "Env", "Fs", "Net", "Process", "Random", "Scheduler", "Stdio", "Tty"]
+
+fn contains(items: Vec<any>, value: any) -> bool {
+    for item in items {
+        if item == value { return true }
+    }
+    return false
+}
+
+fn validate_caps(caps: Vec<str>) {
+    for cap in caps {
+        if !contains(VALID_CAPS, cap) {
+            fail("Unknown Blood capability '$cap'; expected one of: Clock, Db, Env, Fs, Net, Process, Random, Scheduler, Stdio, Tty")
+        }
+    }
+}
+
+fn render_caps(caps: Vec<str>) -> any {
+    validate_caps(caps)
+    if caps == [] { return "[]" }
+    return ["[", cmd_args(caps, format: ".{}", delimiter: ", "), "]"]
+}
+
+fn render_quoted_list(items: Vec<str>) -> any {
+    if items == [] { return "[]" }
+    return ["[", cmd_args(items, format: "\"{}\"", delimiter: ", "), "]"]
+}
+
+fn render_dep_line(dep) -> Vec<any> {
+    let suffix = if dep.allow_ffi { ", allow_ffi: true" } else { "" }
+    return [
+        "        Dep { name: \"${dep.pkg_name}\", source: .Path { path: \"../${dep.pkg_name}\" }, caps: ",
+        render_caps(dep.caps),
+        "$suffix }\n",
+    ]
+}
+
+// Renders `package.blood` content suitable for `ctx.actions.write(content: ...)`.
+fn render_package_blood(
+    pkg_name: str,
+    entry: str = "",
+    deps: Vec<any> = [],
+    caps: Vec<str> = [],
+    allow_ffi: bool = false,
+    ffi_symbols: Vec<str> = [],
+    ld_flags: Vec<str> = [],
+) -> Vec<any> {
+    let entry_part = if entry == "" { [] } else { ["    entry: \"$entry\"\n"] }
+    let deps_part = if deps == [] {
+        []
+    } else {
+        ["    deps: [\n"] + [render_dep_line(dep) for dep in deps] + ["    ]\n"]
+    }
+    let has_ffi = allow_ffi || ffi_symbols != [] || ld_flags != []
+    let symbols_part = if ffi_symbols == [] {
+        []
+    } else {
+        ["        symbols: ", render_quoted_list(ffi_symbols), "\n"]
+    }
+    let ld_part = if ld_flags == [] {
+        []
+    } else {
+        ["        common: Link { ld_flags: ", render_quoted_list(ld_flags), " }\n"]
+    }
+    let ffi_part = if has_ffi {
+        ["    ffi: Ffi {\n"] + symbols_part + ld_part + ["    }\n"]
+    } else {
+        []
+    }
+    // Blood does not restrict a package that leaves out `caps`, so always write it.
+    return [
+        "Package {\n    name: \"$pkg_name\"\n",
+    ] + entry_part + [
+        "    caps: ",
+        render_caps(caps),
+        "\n",
+    ] + deps_part + ffi_part + ["}\n"]
+}
+
+// Renders `workspace.blood` content suitable for `ctx.actions.write(content: ...)`.
+fn render_workspace_blood(member_names: Vec<str>, grants: Vec<str> = []) -> Vec<any> {
+    let grants_part = if grants == [] {
+        []
+    } else {
+        ["    grants: [\n"] + ["        $grant\n" for grant in grants] + ["    ]\n"]
+    }
+    return [
+        "Workspace {\n    members: ",
+        render_quoted_list(member_names),
+        "\n",
+    ] + grants_part + ["}\n"]
+}
+
+// Fails if two distinct labels share the same Blood package name.
+fn validate_unique_packages(packages: Vec<any>) {
+    for a in packages {
+        for b in packages {
+            if a.pkg_name == b.pkg_name && a.label != b.label {
+                fail("Duplicate Blood package name '${a.pkg_name}' from ${a.label} and ${b.label}")
+            }
+        }
+    }
+}
+
+fn pkg_stage_entries(pkg) -> Vec<any> {
+    return [[pkg.manifest, "\t${pkg.pkg_name}/package.blood\n"]] + [[src, "\t${pkg.pkg_name}\t${src.short_path}\t${pkg.pkg_dir}\n"] for src in pkg.srcs]
+}
+
+// Builds TSV staging lines accepted by `blood-runner` (`<src>\t<dst>` or `<src>\t<dst_dir>\t<short_path>\t<strip_prefix>`).
+fn stage_entries(ws_file: Artifact, packages: Vec<any>, data: Vec<File> = [], data_pkg_dir: str = "") -> Vec<any> {
+    let ws_line = [[ws_file, "\tworkspace.blood\n"]]
+    let pkg_lines = [pkg_stage_entries(pkg) for pkg in packages]
+    let data_lines = [[file, "\t\t${file.short_path}\t$data_pkg_dir\n"] for file in data]
+    return ws_line + pkg_lines + data_lines
+}

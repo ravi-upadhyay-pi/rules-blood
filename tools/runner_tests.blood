@@ -47,7 +47,7 @@ test "parse_request splits positional args and optional double dash" {
 
 test "resolveBaseDir_weldOutSpec_locatesProjectRootFromNestedSubdir" {
     provide { std.sys.Host } {
-        // Arrange: nested subdirectory under a Weld project root with WELD and weld-out stage spec.
+        // Arrange: nested subdirectory under a Weld project root with BUILD and weld-out stage spec.
         let tmp = std.test.TempDir.with_prefix("blood_runner_root_")?
         let raw_root = tmp.path()
         defer std.test.TempDir.close_quiet(move tmp)
@@ -56,7 +56,7 @@ test "resolveBaseDir_weldOutSpec_locatesProjectRootFromNestedSubdir" {
         let spec = std.path.join(root, "weld-out/gen/stage.tsv")
         std.sys.Fs.make_dir_all(subdir)?
         std.sys.Fs.make_dir_all(parent_dir_or_dot(spec))?
-        std.sys.write_text(std.path.join(root, "WELD"), "")?
+        std.sys.write_text(std.path.join(root, "BUILD"), "")?
         std.sys.write_text(spec, "")?
         let plain_spec = std.path.join(subdir, "stage.tsv")
         std.sys.write_text(plain_spec, "")?
@@ -75,7 +75,7 @@ test "resolveBaseDir_weldOutSpec_locatesProjectRootFromNestedSubdir" {
 
 test "resolveBaseDir_workspaceRoot_locatesWorkspaceRoot" {
     provide { std.sys.Host } {
-        // Arrange: nested subdirectory under a workspace root with WELD.
+        // Arrange: nested subdirectory under a workspace root with BUILD.
         let tmp = std.test.TempDir.with_prefix("blood_runner_ws_")?
         let raw_root = tmp.path()
         defer std.test.TempDir.close_quiet(move tmp)
@@ -84,13 +84,13 @@ test "resolveBaseDir_workspaceRoot_locatesWorkspaceRoot" {
         let spec = std.path.join(root, "weld-out/gen/stage.tsv")
         std.sys.Fs.make_dir_all(subdir)?
         std.sys.Fs.make_dir_all(parent_dir_or_dot(spec))?
-        std.sys.write_text(std.path.join(root, "WELD"), "")?
+        std.sys.write_text(std.path.join(root, "BUILD"), "")?
         std.sys.write_text(spec, "")?
 
         // Act: resolve base dir from inside the workspace member.
         let resolved = resolve_base_dir(subdir, spec)
 
-        // Assert: workspace root is detected from WELD.
+        // Assert: workspace root is detected from BUILD.
         assert resolved == root
     }
 }
@@ -103,7 +103,7 @@ test "resolve_package_root handles root, nested, and workspace overrides" {
     assert resolve_package_root("/other", .Some("/ws"), "sub/pkg") == "/ws/sub/pkg"
 }
 
-test "parse_tsv_line handles normal, crlf, and blank lines" {
+test "parse_tsv_line handles normal, crlf, blank, and prefix-stripped lines" {
     let .Some(a) = parse_tsv_line("src/main.blood\tapp/main.blood") else { assert false }
     assert a.0 == "src/main.blood"
     assert a.1 == "app/main.blood"
@@ -112,10 +112,23 @@ test "parse_tsv_line handles normal, crlf, and blank lines" {
     assert b.0 == "src/a.blood"
     assert b.1 == "app/a.blood"
 
+    let .Some(c) = parse_tsv_line("tests/smoke.blood\tsmoke\ttests/smoke.blood\ttests") else { assert false }
+    assert c.0 == "tests/smoke.blood"
+    assert c.1 == "smoke/smoke.blood"
+
+    let .Some(d) = parse_tsv_line("tests/data/fixture.txt\t\ttests/data/fixture.txt\ttests") else { assert false }
+    assert d.0 == "tests/data/fixture.txt"
+    assert d.1 == "data/fixture.txt"
+
+    let .Some(e) = parse_tsv_line("weld-out/gen/sources\tmath\tsources\tpkgs") else { assert false }
+    assert e.0 == "weld-out/gen/sources"
+    assert e.1 == "math/sources"
+
     assert parse_tsv_line("") is .None
     assert parse_tsv_line("no_tab_here") is .None
     assert parse_tsv_line("\tmissing_src") is .None
     assert parse_tsv_line("missing_rel\t") is .None
+    assert parse_tsv_line("a\tb\tc") is .None
 }
 
 test "needs_wasm_ld detects wasm32 build targets only" {
@@ -410,4 +423,71 @@ test "decodeTestReceipt_unknownFutureFields_decodesCleanly" {
     assert receipt.choices.len() == 1
     assert receipt.choices[0].name == "pkg.t"
     assert receipt.choices[0].cone == "c1"
+}
+
+test "parseIrManifest_validHeadersAndShards_buildsPlan" {
+    // Arrange: manifest with target, cc-path, cflags, unknown header, native source, and shards.
+    let manifest = """
+schema: b2.seed.ir.v1
+entry: app.main
+target: x86_64-unknown-linux-gnu
+cc-path: clang-19
+cflags: -O3 -fPIC
+future-header: ignored
+native-cflags: -O2 -Inative -I native/sub -I /usr/include
+native-src: native/rt.c 123 abc123
+0000-const_shard_0.ll 100 hash0
+0001-entry.ll 200 hash1
+"""
+
+    // Act: parse the IR manifest.
+    let plan = parse_ir_manifest(manifest) catch { _ => { assert false; return } }
+
+    // Assert: metadata, shards, link flags, and native include tokens match.
+    assert plan.schema == "b2.seed.ir.v1"
+    assert plan.target == "x86_64-unknown-linux-gnu"
+    assert plan.cc_path == "clang-19"
+    assert plan.cflags == ["-O3", "-fPIC"]
+    assert plan.shards.len() == 2
+    assert plan.shards[0].stem == "const_shard_0"
+    assert plan.shards[1].file == "0001-entry.ll"
+    assert plan.native_sources.len() == 1
+    assert plan.native_sources[0].parent_dir == "native"
+    assert plan.native_sources[0].cflag_tokens.len() == 5
+    assert plan.native_sources[0].cflag_tokens[1].kind == "include"
+    assert plan.native_sources[0].cflag_tokens[1].value == "native"
+    assert plan.native_sources[0].cflag_tokens[2].kind == "include"
+    assert plan.native_sources[0].cflag_tokens[2].value == "native/sub"
+    assert plan.native_sources[0].cflag_tokens[3].kind == "flag"
+    assert plan.native_sources[0].cflag_tokens[3].value == "-I"
+    assert plan.native_sources[0].cflag_tokens[4].value == "/usr/include"
+    assert plan.link_pre == ["-Wl,--gc-sections", "-Wl,--build-id=none", "-Wl,-z,relro,-z,now", "-Wl,-s"]
+    assert plan.link_post == ["-Wl,--push-state", "-Wl,--as-needed", "-lm", "-ldl", "-lpthread", "-Wl,--pop-state"]
+}
+
+test "parseIrManifest_invalidInputs_fails" {
+    // Arrange: manifests with bad schema, unsafe path, or zero shards.
+    let bad_schema = "schema: v9\n0000-entry.ll 10 abc\n"
+    let bad_path = "schema: b2.seed.ir.v1\n../escape.ll 10 abc\n"
+    let empty_shards = "schema: b2.seed.ir.v1\ntarget: linux\n"
+
+    // Act & Assert: every invalid manifest is rejected.
+    assert (try parse_ir_manifest(bad_schema)).is_err()
+    assert (try parse_ir_manifest(bad_path)).is_err()
+    assert (try parse_ir_manifest(empty_shards)).is_err()
+}
+
+test "shardedIrLinkFlags_targets_returnsExpectedFlags" {
+    // Arrange / Act: compute linker flags for Linux musl, macOS, and default targets.
+    let (musl_pre, musl_post) = sharded_ir_link_flags("x86_64-unknown-linux-musl", ["-O3"])
+    let (mac_pre, mac_post) = sharded_ir_link_flags("arm64-apple-darwin", ["--target=arm64-apple-macosx15.0"])
+    let (def_pre, def_post) = sharded_ir_link_flags("unknown-os", [])
+
+    // Assert: each platform gets the right linker flags.
+    assert musl_pre == ["-Wl,--gc-sections", "-Wl,--build-id=none", "-Wl,-z,relro,-z,now", "-Wl,-s"]
+    assert musl_post == ["-Wl,--push-state", "-Wl,--as-needed", "-lm", "-Wl,--pop-state"]
+    assert mac_pre == ["--target=arm64-apple-macosx15.0", "-Wl,-dead_strip", "-Wl,-x"]
+    assert mac_post == ["-lm"]
+    assert def_pre.is_empty()
+    assert def_post == ["-lm"]
 }

@@ -1,0 +1,524 @@
+// Native Weldlang rules for building, testing, and linting Blood packages.
+
+load("//rules:package.weld", pkg_mod)
+load("//rules:targets.weld", targets)
+load("//rules:toolchain.weld", tc_mod)
+
+struct BloodPackage {
+    label: str
+    pkg_name: str
+    pkg_dir: str
+    manifest: Artifact
+    allow_ffi: bool
+    caps: Vec<str>
+    srcs: Vec<Artifact>
+}
+
+struct BloodPkgInfo {
+    pkg_name: str
+    caps: Vec<str>
+    allow_ffi: bool
+    packages: Vec<BloodPackage>
+}
+
+struct BloodWasmInfo {
+    wasm: Artifact
+    label: str
+    srcs: Vec<Artifact>
+}
+
+fn make_self_package(
+    ctx,
+    pkg_name: str,
+    entry: str,
+    deps: Vec<Dep>,
+    caps: Vec<str>,
+    allow_ffi: bool,
+    ffi_symbols: Vec<str>,
+    ld_flags: Vec<str>,
+    srcs: Vec<File>,
+) -> BloodPackage {
+    let manifest = ctx.actions.write(
+        out: "_${ctx.name}/package.blood",
+        content: pkg_mod.render_package_blood(
+            pkg_name,
+            entry: entry,
+            deps: [dep.BloodPkgInfo for dep in deps],
+            caps: caps,
+            allow_ffi: allow_ffi,
+            ffi_symbols: ffi_symbols,
+            ld_flags: ld_flags,
+        ),
+    )
+    return BloodPackage {
+        label: ctx.label.raw_target,
+        pkg_name: pkg_name,
+        pkg_dir: ctx.label.package,
+        manifest: manifest,
+        allow_ffi: targets.effective_allow_ffi(allow_ffi, ffi_symbols, ld_flags),
+        caps: caps,
+        srcs: srcs,
+    }
+}
+
+fn collect_packages(self_pkg: BloodPackage, deps: Vec<Dep>) -> Vec<BloodPackage> {
+    let packages = tset(items: [self_pkg], children: [dep.BloodPkgInfo.packages for dep in deps])
+    pkg_mod.validate_unique_packages(packages)
+    return packages
+}
+
+fn any_allow_ffi(packages: Vec<BloodPackage>) -> bool {
+    for pkg in packages {
+        if pkg.allow_ffi { return true }
+    }
+    return false
+}
+
+fn stage_workspace_files(
+    ctx,
+    packages: Vec<BloodPackage>,
+    grants: Vec<str> = [],
+    data: Vec<File> = [],
+) -> Vec<Artifact> {
+    let ws_file = ctx.actions.write(
+        out: "_${ctx.name}/workspace.blood",
+        content: pkg_mod.render_workspace_blood([pkg.pkg_name for pkg in packages], grants: grants),
+    )
+    let spec_file = ctx.actions.write(
+        out: "_${ctx.name}/stage.tsv",
+        content: pkg_mod.stage_entries(ws_file, packages, data: data, data_pkg_dir: ctx.label.package),
+        with_inputs: true,
+    )
+    return [ws_file, spec_file]
+}
+
+fn package_hidden_inputs(tc: any, ws_file: Artifact, packages: Vec<BloodPackage>, data: Vec<File> = [], include_wasm_ld: bool = false) -> Vec<Artifact> {
+    let manifests = [pkg.manifest for pkg in packages]
+    let srcs = tset(children: [pkg.srcs for pkg in packages])
+    let ld_outs = if include_wasm_ld { tc.wasm_ld_outputs } else { [] }
+    return [tc.blood, tc.sysroot, tc.std_store, ws_file] + tc.cc_outputs + ld_outs + manifests + srcs + data
+}
+
+fn runner_cmd(
+    tc: any,
+    spec_file: Artifact,
+    mode: str,
+    out: any = "",
+    extra_args: Vec<str> = [],
+    package_dir: Option<str> = None,
+    cc: any = None,
+    trailing_separator: bool = false,
+) -> Vec<any> {
+    return [tc.runner] + targets.runner_args(
+        tc.blood,
+        tc.sysroot,
+        spec_file,
+        mode,
+        out_path: out,
+        extra_args: extra_args,
+        package_dir: package_dir,
+        cc: cc,
+        trailing_separator: trailing_separator,
+    )
+}
+
+fn build_check_stamp(ctx, tc: any, packages: Vec<BloodPackage>) -> Artifact {
+    let staged = stage_workspace_files(ctx, packages)
+    return ctx.actions.run(
+        category: "blood_check",
+        cmd: runner_cmd(tc, staged[1], "check", out: "$(out)"),
+        hidden: package_hidden_inputs(tc, staged[0], packages),
+        env: tc_mod.toolchain_env(tc),
+        runtime: tc.runtime,
+        out: "_${ctx.name}/check.ok",
+    )
+}
+
+// Defines a Blood library package; building it runs `blood check` unless `check: false`.
+rule blood_library(
+    srcs: Vec<File>,
+    deps: Vec<Dep> = [],
+    package_name: str = "",
+    caps: Vec<str> = [],
+    allow_ffi: bool = false,
+    ffi_symbols: Vec<str> = [],
+    ld_flags: Vec<str> = [],
+    check: bool = true,
+    toolchain: ExecDep = tc_mod.default_toolchain_label(),
+) {
+    let pkg_name = if package_name != "" { package_name } else { ctx.name }
+    let self_pkg = make_self_package(ctx, pkg_name, "", deps, caps, allow_ffi, ffi_symbols, ld_flags, srcs)
+    let packages = collect_packages(self_pkg, deps)
+    let tc = toolchain.BloodToolchainInfo
+    let checks = if check { [build_check_stamp(ctx, tc, packages)] } else { [] }
+    let sub_targets = if check { { "check": checks } } else { {} }
+    return [
+        DefaultInfo { outputs: srcs, sub_targets: sub_targets },
+        BloodPkgInfo {
+            pkg_name: pkg_name,
+            caps: caps,
+            allow_ffi: targets.effective_allow_ffi(allow_ffi, ffi_symbols, ld_flags),
+            packages: packages,
+        },
+    ]
+}
+
+fn cflag_token_arg(ir_dir: Artifact, token) -> any {
+    if token.kind == "include" {
+        return cmd_args([ir_dir.project(token.value)], format: "-I{}")
+    }
+    return token.value
+}
+
+fn compile_native_obj(ctx, ir_dir: Artifact, compiler: any, native_src, target_name: str) -> Artifact {
+    let parent_hidden = if native_src.parent_dir != "" { [ir_dir.project(native_src.parent_dir)] } else { [] }
+    let include_hidden = [ir_dir.project(tok.value) for tok in native_src.cflag_tokens if tok.kind == "include"]
+    let flags = [cflag_token_arg(ir_dir, tok) for tok in native_src.cflag_tokens]
+    return ctx.actions.run(
+        category: "blood_cc_native",
+        cmd: [compiler, "-c"] + flags + [ir_dir.project(native_src.path), "-o", "$(out)"],
+        hidden: parent_hidden + include_hidden,
+        env: { PATH: tc_mod.DEFAULT_PATH },
+        runtime: ["clang"],
+        out: "_${target_name}/native_${native_src.path}.o",
+    )
+}
+
+fn compile_shard_obj(ctx, ir_dir: Artifact, compiler: any, cflags: Vec<str>, shard, target_name: str) -> Artifact {
+    return ctx.actions.run(
+        category: "blood_cc_shard",
+        cmd: [compiler, "-c"] + cflags + [ir_dir.project(shard.file), "-o", "$(out)"],
+        env: { PATH: tc_mod.DEFAULT_PATH },
+        runtime: ["clang"],
+        out: "_${target_name}/shard_${shard.stem}.o",
+    )
+}
+
+// Dynamic callback expanding a parsed IR manifest into per-shard compile actions and a link step.
+rule compile_and_link_ir(
+    inputs: Vec<str>,
+    outputs: Vec<str>,
+    captures: Vec<Artifact>,
+) {
+    let plan = json.decode(inputs[0])
+    let meta = json.decode(inputs[1])
+    let ir_dir = captures[0]
+    let compiler = if meta.has_cc_artifact {
+        captures[1]
+    } else {
+        if meta.cc != "" {
+            meta.cc
+        } else {
+            if plan.cc_path != "" { plan.cc_path } else { "clang" }
+        }
+    }
+    let native_objs = [compile_native_obj(ctx, ir_dir, compiler, src, meta.target_name) for src in plan.native_sources]
+    let shard_objs = [compile_shard_obj(ctx, ir_dir, compiler, plan.cflags, shard, meta.target_name) for shard in plan.shards]
+    let out = ctx.actions.run(
+        category: "blood_link",
+        cmd: [compiler] + plan.link_pre + native_objs + shard_objs + ["-o", "$(out)"] + plan.link_post,
+        env: { PATH: tc_mod.DEFAULT_PATH },
+        runtime: ["clang"],
+        out: outputs[0],
+        executable: true,
+    )
+    return [DefaultInfo { outputs: [out] }]
+}
+
+// Compiles a Blood executable or library artifact (`target` / `emit` / `release`).
+rule blood_binary(
+    srcs: Vec<File>,
+    deps: Vec<Dep> = [],
+    package_name: str = "",
+    caps: Vec<str> = [],
+    allow_ffi: bool = false,
+    ffi_symbols: Vec<str> = [],
+    ld_flags: Vec<str> = [],
+    grants: Vec<str> = [],
+    entry: str = "",
+    out: str = "",
+    release: bool = false,
+    cpu: str = "",
+    emit: str = "",
+    target: str = "",
+    toolchain: ExecDep = tc_mod.default_toolchain_label(),
+) {
+    let pkg_name = if package_name != "" { package_name } else { ctx.name }
+    let self_pkg = make_self_package(
+        ctx,
+        pkg_name,
+        targets.manifest_entry(pkg_name, entry: entry, emit: emit),
+        deps,
+        caps,
+        allow_ffi,
+        ffi_symbols,
+        ld_flags,
+        srcs,
+    )
+    let packages = collect_packages(self_pkg, deps)
+    let out_name = targets.default_output_name(ctx.name, target: target, out: out)
+    let is_wasm = targets.is_wasm_target(target)
+    let is_ir = targets.is_ir_emit(emit)
+    let tc = toolchain.BloodToolchainInfo
+    let staged = stage_workspace_files(ctx, packages, grants: grants)
+    let hidden = package_hidden_inputs(tc, staged[0], packages, include_wasm_ld: is_wasm)
+    if targets.can_use_sharded_ir(target, emit, release, any_allow_ffi(packages)) {
+        let ir_dir = ctx.actions.run(
+            category: "blood_emit_ir",
+            cmd: runner_cmd(
+                tc,
+                staged[1],
+                "build",
+                out: "$(out)",
+                extra_args: targets.build_compiler_args(pkg_name, entry: entry, target: target, emit: "ir", release: true),
+            ),
+            hidden: hidden,
+            env: tc_mod.toolchain_env(tc, cpu: cpu),
+            runtime: tc.runtime,
+            out: "_${ctx.name}/ir",
+            is_dir: true,
+        )
+        let ir_plan = ctx.actions.run(
+            category: "blood_ir_manifest",
+            cmd: [tc.runner, "ir-manifest", ir_dir.project("MANIFEST.txt"), "$(out)"],
+            env: { PATH: tc.path },
+            out: "_${ctx.name}/ir_plan.json",
+        )
+        let has_cc_artifact = tc.cc_outputs != []
+        let cc_str = if has_cc_artifact || tc.cc == None { "" } else { tc.cc }
+        let ir_meta = ctx.actions.write_json(
+            out: "_${ctx.name}/ir_meta.json",
+            content: {
+                "cc": cc_str,
+                "target_name": ctx.name,
+                "has_cc_artifact": has_cc_artifact,
+            },
+        )
+        let captures = if has_cc_artifact { [ir_dir] + tc.cc_outputs } else { [ir_dir] }
+        let bin = ctx.actions.dynamic(
+            inputs: [ir_plan, ir_meta],
+            captures: captures,
+            out: out_name,
+            executable: true,
+            func_name: "compile_and_link_ir",
+        )
+        return [
+            DefaultInfo { outputs: [bin] },
+            RunInfo { args: [bin] },
+        ]
+    }
+    let artifact = ctx.actions.run(
+        category: if is_ir { "blood_emit_ir" } else { "blood_build" },
+        cmd: runner_cmd(
+            tc,
+            staged[1],
+            "build",
+            out: "$(out)",
+            extra_args: targets.build_compiler_args(pkg_name, entry: entry, target: target, emit: emit, release: release),
+        ),
+        hidden: hidden,
+        env: tc_mod.toolchain_env(tc, include_wasm_ld: is_wasm, cpu: cpu),
+        runtime: tc.runtime,
+        out: out_name,
+        is_dir: is_ir,
+        executable: targets.is_native_executable(target, emit),
+    )
+    let sub_targets = if is_ir { { "manifest": [artifact.project("MANIFEST.txt")] } } else { {} }
+    let base = [DefaultInfo { outputs: [artifact], sub_targets: sub_targets }]
+    let wasm_extra = if is_wasm {
+        [BloodWasmInfo { wasm: artifact, label: ctx.label.raw_target, srcs: tset(children: [pkg.srcs for pkg in packages]) }]
+    } else {
+        []
+    }
+    let run_extra = if targets.is_native_executable(target, emit) {
+        [RunInfo { args: [artifact] }]
+    } else {
+        []
+    }
+    return base + wasm_extra + run_extra
+}
+
+// Builds a `wasm32-unknown-unknown` cdylib `.wasm` module exporting linear memory.
+fn blood_wasm(
+    name: str,
+    srcs: Vec<File>,
+    deps: Vec<Dep> = [],
+    package_name: str = "",
+    caps: Vec<str> = [],
+    allow_ffi: bool = false,
+    ffi_symbols: Vec<str> = [],
+    ld_flags: Vec<str> = [],
+    grants: Vec<str> = [],
+    entry: str = "",
+    out: str = "",
+    release: bool = false,
+    cpu: str = "",
+    toolchain: str = tc_mod.default_toolchain_label(),
+    visibility: Vec<str> = [],
+) {
+    blood_binary(
+        name: name,
+        srcs: srcs,
+        deps: deps,
+        package_name: package_name,
+        caps: caps,
+        allow_ffi: allow_ffi,
+        ffi_symbols: ffi_symbols,
+        ld_flags: targets.wasm_ld_flags(ld_flags),
+        grants: grants,
+        entry: entry,
+        out: out,
+        release: release,
+        cpu: cpu,
+        emit: "cdylib",
+        target: targets.TARGET_WASM32,
+        toolchain: toolchain,
+        visibility: visibility,
+    )
+}
+
+// Runs `blood test` via `ctx.actions.map` and exposes `RunInfo` for `weld run`.
+test_rule blood_test(
+    srcs: Vec<File>,
+    deps: Vec<Dep> = [],
+    package_name: str = "",
+    caps: Vec<str> = [],
+    allow_ffi: bool = false,
+    ffi_symbols: Vec<str> = [],
+    ld_flags: Vec<str> = [],
+    grants: Vec<str> = [],
+    data: Vec<File> = [],
+    toolchain: ExecDep = tc_mod.default_toolchain_label(),
+) {
+    let pkg_name = if package_name != "" { package_name } else { ctx.name }
+    let self_pkg = make_self_package(ctx, pkg_name, "", deps, caps, allow_ffi, ffi_symbols, ld_flags, srcs)
+    let packages = collect_packages(self_pkg, deps)
+    let tc = toolchain.BloodToolchainInfo
+    let staged = stage_workspace_files(ctx, packages, grants: grants, data: data)
+    let env = tc_mod.toolchain_env(tc)
+    let discover_cmd = runner_cmd(tc, staged[1], "test-discover", package_dir: ctx.label.package)
+    let batch_cmd = runner_cmd(tc, staged[1], "test-batch", package_dir: ctx.label.package)
+    let run_cmd = runner_cmd(
+        tc,
+        staged[1],
+        "test",
+        package_dir: ctx.label.package,
+        cc: tc.cc,
+        trailing_separator: true,
+    )
+    let blood_srcs = tset(children: [pkg.srcs for pkg in packages])
+    let hidden = package_hidden_inputs(tc, staged[0], packages, data: data)
+    let map_inputs = [tc.runner, staged[1]] + hidden
+    let covered = [src for src in blood_srcs if !pkg_mod.contains(data, src)]
+    ctx.actions.map(
+        category: "blood_test",
+        identifier: "cases",
+        discover_cmd: discover_cmd,
+        batch_cmd: batch_cmd,
+        env: env,
+        runtime: tc.runtime,
+        inputs: map_inputs,
+        fingerprint_covered_inputs: covered,
+        batch: true,
+    )
+    return [
+        DefaultInfo { outputs: [] },
+        RunInfo { args: run_cmd, hidden: map_inputs },
+    ]
+}
+
+// Runs `blood lint` scoped to this target's `srcs` (with optional dead-code checking).
+test_rule blood_lint(
+    srcs: Vec<File>,
+    deps: Vec<Dep> = [],
+    package_name: str = "",
+    caps: Vec<str> = [],
+    allow_ffi: bool = false,
+    ffi_symbols: Vec<str> = [],
+    ld_flags: Vec<str> = [],
+    grants: Vec<str> = [],
+    dead: bool = false,
+    entries: Vec<str> = [],
+    toolchain: ExecDep = tc_mod.default_toolchain_label(),
+) {
+    let pkg_name = if package_name != "" { package_name } else { ctx.name }
+    let self_pkg = make_self_package(ctx, pkg_name, "", deps, caps, allow_ffi, ffi_symbols, ld_flags, srcs)
+    let packages = collect_packages(self_pkg, deps)
+    let tc = toolchain.BloodToolchainInfo
+    let staged = stage_workspace_files(ctx, packages, grants: grants)
+    return [
+        DefaultInfo { outputs: [] },
+        TestInfo {
+            command: runner_cmd(
+                tc,
+                staged[1],
+                "lint",
+                extra_args: targets.lint_args(pkg_name, dead: dead, entries: entries),
+            ),
+            hidden: package_hidden_inputs(tc, staged[0], packages),
+            env: tc_mod.toolchain_env(tc),
+            runtime: tc.runtime,
+            run_from_project_root: true,
+        },
+    ]
+}
+
+// Runnable target (`weld run`) applying `blood lint --fix` back to `srcs`.
+rule blood_lint_fix(
+    srcs: Vec<File>,
+    deps: Vec<Dep> = [],
+    package_name: str = "",
+    caps: Vec<str> = [],
+    allow_ffi: bool = false,
+    ffi_symbols: Vec<str> = [],
+    ld_flags: Vec<str> = [],
+    grants: Vec<str> = [],
+    toolchain: ExecDep = tc_mod.default_toolchain_label(),
+) {
+    let pkg_name = if package_name != "" { package_name } else { ctx.name }
+    let self_pkg = make_self_package(ctx, pkg_name, "", deps, caps, allow_ffi, ffi_symbols, ld_flags, srcs)
+    let packages = collect_packages(self_pkg, deps)
+    let tc = toolchain.BloodToolchainInfo
+    let staged = stage_workspace_files(ctx, packages, grants: grants)
+    let writeback = ctx.actions.write(
+        out: "_${ctx.name}/writeback.tsv",
+        content: [[src, "\t$pkg_name\t${src.short_path}\t${ctx.label.package}\n"] for src in srcs],
+    )
+    let hidden = [writeback] + package_hidden_inputs(tc, staged[0], packages)
+    return [
+        DefaultInfo { outputs: [] },
+        RunInfo {
+            args: runner_cmd(
+                tc,
+                staged[1],
+                "lint-fix",
+                out: writeback,
+                extra_args: targets.lint_args(pkg_name, fix: true),
+                cc: tc.cc,
+            ),
+            hidden: hidden,
+        },
+    ]
+}
+
+// Runs `blood check` on a `blood_library` target without adding check overhead to consumers.
+test_rule blood_check_test(
+    pkg: Dep,
+    grants: Vec<str> = [],
+    toolchain: ExecDep = tc_mod.default_toolchain_label(),
+) {
+    let packages = pkg.BloodPkgInfo.packages
+    pkg_mod.validate_unique_packages(packages)
+    let tc = toolchain.BloodToolchainInfo
+    let staged = stage_workspace_files(ctx, packages, grants: grants)
+    return [
+        DefaultInfo { outputs: [] },
+        TestInfo {
+            command: runner_cmd(tc, staged[1], "check"),
+            hidden: package_hidden_inputs(tc, staged[0], packages),
+            env: tc_mod.toolchain_env(tc),
+            runtime: tc.runtime,
+            run_from_project_root: true,
+        },
+    ]
+}

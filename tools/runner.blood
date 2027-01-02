@@ -6,27 +6,32 @@ namespace blood_runner
 //
 // Usage:
 //   blood-runner <blood_bin> <sysroot_k2> <stage_spec> <mode> <out_or_stamp> [--package-dir <rel>] [--cc <path>] [-- <extra_args...>]
+//   blood-runner ir-manifest <manifest_txt> <out_json>
 //
-// <stage_spec> lines have the form: <src_path>\t<dst_rel_path>
+// <stage_spec> lines have the form:
+//   <src_path>\t<dst_rel_path>
+//   <src_path>\t<dst_dir>\t<short_path>\t<strip_prefix>
 // <mode> is one of: check | build | test | test-discover | test-batch | lint | lint-fix
 
 const EXEC_MODE_MASK: u16 = 0x49
 const DIR_MODE_PRIVATE: u32 = 0x1c0
 const MAX_TEMP_ATTEMPTS: u64 = 1000
+const SUPPORTED_IR_SCHEMA_PREFIX: str = "b2.seed.ir."
 
 const MISSING_WASM_LD_HINT: str = """
 rules_blood: WebAssembly targets need `wasm-ld`, and none was configured or found on PATH.
-Configure a hermetic linker target in Weld (WELD):
+Configure a hermetic linker target in Weld (BUILD):
   repo(
-      config = {
-          "blood": {
-              "wasm_ld": "@third_party//zig:wasm_ld",
+      name: "my_app",
+      config: {
+          blood: {
+              wasm_ld_dep: "@third_party//zig:wasm_ld",
           },
       },
   )
 Or pass an explicit linker path:
   Weld (.weld.local):
-    config(blood = {"wasm_ld": "/path/to/wasm-ld"})
+    config({ blood: { wasm_ld: "/path/to/wasm-ld" } })
   Environment:
     BLOOD_WASM_LD=/path/to/wasm-ld
 """
@@ -115,16 +120,33 @@ pub fn parent_dir_or_dot(path: str) -> str {
     if p.is_empty() { "." } else { p }
 }
 
-/// Splits a `<src_path>\t<dst_rel_path>` staging or writeback TSV line, stripping any trailing `\r`.
-/// Returns `.None` for blank lines, lines missing a tab, or entries with an empty side.
+/// Splits a staging or writeback TSV line, stripping any trailing `\r`.
+/// Accepts `<src>\t<dst>` or `<src>\t<dst_dir>\t<short_path>\t<strip_prefix>`.
+/// Returns `.None` for blank lines, malformed lines, or entries with empty required fields.
 pub fn parse_tsv_line(line: str) -> Option<(str, str)> {
-    let tab = line.find("\t") catch { NotFound { .. } => return .None }
-    let src = line[0..tab].clone()
-    let rel_end: u64 = if line.ends_with("\r") { line.len() - 1 } else { line.len() }
-    if tab + 1 >= rel_end { return .None }
-    let rel = line[(tab + 1)..rel_end].clone()
-    if src.is_empty() || rel.is_empty() { return .None }
-    .Some((src, rel))
+    let trimmed = if line.ends_with("\r") { line[0..(line.len() - 1)].clone() } else { line.clone() }
+    if trimmed.is_empty() { return .None }
+    let parts = trimmed.split("\t")
+    if parts.len() == 2 {
+        if parts[0].is_empty() || parts[1].is_empty() { return .None }
+        return .Some((parts[0].clone(), parts[1].clone()))
+    }
+    if parts.len() == 4 {
+        if parts[0].is_empty() || parts[2].is_empty() { return .None }
+        let rel = strip_rel_prefix(parts[2], parts[3])
+        let dst = if parts[1].is_empty() { rel } else { std.path.join(parts[1], rel) }
+        return .Some((parts[0].clone(), dst))
+    }
+    .None
+}
+
+priv fn strip_rel_prefix(path: str, prefix: str) -> str {
+    if prefix.is_empty() { return path.clone() }
+    let full_prefix = "$prefix/"
+    if path.starts_with(full_prefix) {
+        return path[full_prefix.len()..path.len()].clone()
+    }
+    path.clone()
 }
 
 /// Returns `true` when the invocation is a `build` targeting a `wasm32` triple that requires `wasm-ld`.
@@ -217,7 +239,7 @@ pub fn resolve_base_dir(cwd: str, stage_spec: str) -> str needs { std.sys.Fs } {
         let idx = search_start + rel_idx
         if idx > 0 {
             let root = spec_abs[0..idx].clone()
-            if path_is_file(std.path.join(root, "WELD")) {
+            if path_is_file(std.path.join(root, "BUILD")) {
                 matched_root = .Some(root)
             }
         }
@@ -969,9 +991,263 @@ priv fn exec_mode(
     rc
 }
 
+/// Parsed shard entry emitted in an IR manifest plan.
+@derive(std.Json)
+pub struct IrShard {
+    pub file: str
+    pub stem: str
+    pub sha256: str
+}
+
+/// Native C compiler flag token distinguishing literal flags from `-Inative[/...]` includes.
+@derive(std.Json)
+pub struct IrCflagToken {
+    pub kind: str
+    pub value: str
+}
+
+/// Native C source entry emitted in an IR manifest plan.
+@derive(std.Json)
+pub struct IrNativeSource {
+    pub path: str
+    pub parent_dir: str
+    pub cflag_tokens: Vec<IrCflagToken>
+}
+
+/// Parsed `b2.seed.ir.*` `MANIFEST.txt` plan consumed by Weldlang `ctx.actions.dynamic`.
+@derive(std.Json)
+pub struct IrManifestPlan {
+    pub schema: str
+    pub target: str
+    pub cc_path: str
+    pub cflags: Vec<str>
+    pub link_pre: Vec<str>
+    pub link_post: Vec<str>
+    pub shards: Vec<IrShard>
+    pub native_sources: Vec<IrNativeSource>
+}
+
+/// Parses a `b2.seed.ir.*` `MANIFEST.txt` into a JSON-serializable compilation and link plan.
+pub fn parse_ir_manifest(text: str) -> IrManifestPlan fails { RunnerError } {
+    let schema = ""
+    let target = ""
+    let cc_path = ""
+    let cflags: Vec<str> = []
+    let current_native_cflags: Vec<str> = []
+    let shards: Vec<IrShard> = []
+    let native_sources: Vec<IrNativeSource> = []
+    for raw_line in text.lines() {
+        let line = raw_line.trim()
+        if line.is_empty() { continue }
+        if line.contains(":") {
+            let colon = line.find(":") catch { NotFound { .. } => continue }
+            let key = line[0..colon].trim()
+            let val = line[(colon + 1)..line.len()].trim()
+            if key == "schema" {
+                schema = val.clone()
+            } else if key == "target" {
+                target = val.clone()
+            } else if key == "cc-path" {
+                cc_path = val.clone()
+            } else if key == "cflags" {
+                cflags = split_ws(val)
+            } else if key == "native-cflags" {
+                current_native_cflags = split_ws(val)
+            } else if key == "native-src" {
+                let parts = split_ws(val)
+                if parts.is_empty() {
+                    fail RunnerError { code: 2, message: "rules_blood: empty native-src entry in IR manifest" }
+                }
+                validate_manifest_rel_path(parts[0], "native source")?
+                let parent_dir = if parts[0].contains("/") { parent_dir_or_dot(parts[0]) } else { "" }
+                native_sources.push(IrNativeSource {
+                    path: parts[0].clone(),
+                    parent_dir,
+                    cflag_tokens: tokenize_native_cflags(current_native_cflags),
+                })
+            }
+            continue
+        }
+        let parts = split_ws(line)
+        if parts.len() < 3 || !parts[0].ends_with(".ll") {
+            fail RunnerError { code: 2, message: "rules_blood: invalid shard entry in IR manifest: $line" }
+        }
+        validate_manifest_rel_path(parts[0], "IR shard")?
+        shards.push(IrShard {
+            file: parts[0].clone(),
+            stem: shard_stem(parts[0]),
+            sha256: parts[2].clone(),
+        })
+    }
+    if !schema.starts_with(SUPPORTED_IR_SCHEMA_PREFIX) {
+        fail RunnerError { code: 2, message: "rules_blood: unsupported IR manifest schema '$schema'; expected prefix '$SUPPORTED_IR_SCHEMA_PREFIX'" }
+    }
+    if shards.is_empty() {
+        fail RunnerError { code: 2, message: "rules_blood: IR manifest contains no .ll shards" }
+    }
+    let (link_pre, link_post) = sharded_ir_link_flags(target, cflags)
+    IrManifestPlan {
+        schema,
+        target,
+        cc_path,
+        cflags,
+        link_pre,
+        link_post,
+        shards,
+        native_sources,
+    }
+}
+
+/// Computes `(pre, post)` linker flags for `target` and `cflags`.
+pub fn sharded_ir_link_flags(target: str, cflags: [str]) -> (Vec<str>, Vec<str>) {
+    let macos_target = extract_macos_target(cflags)
+    let target_lower = ascii_lower(target)
+    if !macos_target.is_empty() || target_lower.contains("apple") || target_lower.contains("darwin") {
+        let pre: Vec<str> = []
+        if !macos_target.is_empty() { pre.push(macos_target) }
+        pre.push("-Wl,-dead_strip")
+        pre.push("-Wl,-x")
+        return (pre, ["-lm"])
+    }
+    if target_lower.contains("linux") {
+        let post: Vec<str> = ["-Wl,--push-state", "-Wl,--as-needed", "-lm"]
+        if !target_lower.contains("musl") {
+            post.push("-ldl")
+            post.push("-lpthread")
+        }
+        post.push("-Wl,--pop-state")
+        return (["-Wl,--gc-sections", "-Wl,--build-id=none", "-Wl,-z,relro,-z,now", "-Wl,-s"], post)
+    }
+    ([], ["-lm"])
+}
+
+/// Splits native C flags into typed tokens so Weldlang can rewrite `-Inative[/...]` without string slicing.
+pub fn tokenize_native_cflags(cflags: [str]) -> Vec<IrCflagToken> {
+    let tokens: Vec<IrCflagToken> = []
+    let pending_include = false
+    for flag in cflags {
+        if pending_include {
+            pending_include = false
+            if is_native_include(flag) {
+                tokens.push(IrCflagToken { kind: "include", value: flag.clone() })
+            } else {
+                tokens.push(IrCflagToken { kind: "flag", value: "-I" })
+                tokens.push(IrCflagToken { kind: "flag", value: flag.clone() })
+            }
+        } else if flag == "-I" {
+            pending_include = true
+        } else if flag.starts_with("-I") && is_native_include(flag[2..flag.len()]) {
+            tokens.push(IrCflagToken { kind: "include", value: flag[2..flag.len()].clone() })
+        } else {
+            tokens.push(IrCflagToken { kind: "flag", value: flag.clone() })
+        }
+    }
+    if pending_include {
+        tokens.push(IrCflagToken { kind: "flag", value: "-I" })
+    }
+    tokens
+}
+
+priv fn is_native_include(path: str) -> bool {
+    path == "native" || path.starts_with("native/")
+}
+
+priv fn validate_manifest_rel_path(path: str, kind: str) fails { RunnerError } {
+    if path.is_empty() || path.starts_with("/") {
+        fail RunnerError { code: 2, message: "rules_blood: unsafe $kind path in IR manifest: $path" }
+    }
+    for segment in path.split("/") {
+        if segment == ".." {
+            fail RunnerError { code: 2, message: "rules_blood: unsafe $kind path in IR manifest: $path" }
+        }
+    }
+}
+
+priv fn shard_stem(filename: str) -> str {
+    let stem = if filename.ends_with(".ll") { filename[0..(filename.len() - 3)] } else { filename }
+    if stem.len() > 5 && stem.byte(4) == '-' && is_ascii_digits(stem[0..4]) {
+        return stem[5..stem.len()].clone()
+    }
+    stem.clone()
+}
+
+priv fn is_ascii_digits(text: str) -> bool {
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b < '0' || b > '9' { return false }
+    }
+    !text.is_empty()
+}
+
+priv fn extract_macos_target(cflags: [str]) -> str {
+    for flag in cflags {
+        if flag.starts_with("--target=") && flag.contains("-apple-macosx") {
+            return flag.clone()
+        }
+    }
+    ""
+}
+
+priv fn ascii_lower(text: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(text.len())
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        out.push_byte(if b >= 'A' && b <= 'Z' { b + 32 } else { b })
+    }
+    out.to_str() catch { std.Malformed { .. } => text.clone() }
+}
+
+priv fn split_ws(text: str) -> Vec<str> {
+    let parts: Vec<str> = []
+    let start: u64 = 0
+    let in_token = false
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        let is_ws = b == ' ' || b == '\t' || b == '\r' || b == '\n'
+        if is_ws {
+            if in_token {
+                parts.push(text[start..i].clone())
+                in_token = false
+            }
+        } else if !in_token {
+            start = i
+            in_token = true
+        }
+    }
+    if in_token {
+        parts.push(text[start..text.len()].clone())
+    }
+    parts
+}
+
+priv fn exec_ir_manifest(manifest_path: str, out_path: str) -> u8 needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, RunnerError } {
+    let text = std.sys.Fs.read_text(manifest_path)?
+    let plan = parse_ir_manifest(text)?
+    write_text_creating_parents(out_path, std.json.encode(plan))?
+    0
+}
+
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         let args = std.os.args()
+        if args.len() == 3 && args[0] == "ir-manifest" {
+            return try {
+                exec_ir_manifest(args[1], args[2])?
+            } catch {
+                RunnerError { code, message } => {
+                    std.sys.Stdio.eprintln(message)
+                    code
+                }
+                std.sys.IoError { kind, path } => {
+                    std.sys.Stdio.eprintln("rules_blood: io error ($kind) on $path")
+                    1
+                }
+                std.Malformed { .. } => {
+                    std.sys.Stdio.eprintln("rules_blood: invalid UTF-8 in IR manifest")
+                    1
+                }
+            }
+        }
         let .Some(req) = parse_request(args) else {
             std.sys.Stdio.eprintln("usage: blood-runner <blood_bin> <sysroot_k2> <stage_spec> <mode> <out_or_stamp> [--package-dir <rel>] [--cc <path>] [-- <extra_args...>]")
             return 2

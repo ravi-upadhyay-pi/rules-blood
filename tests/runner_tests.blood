@@ -204,7 +204,7 @@ test "build_noWasmLd_explainsSettings" {
 
         // Assert: the error shows both ways to configure one.
         assert result.status is .Code(1)
-        assert result.stderr.contains("\"wasm_ld\": \"@third_party//zig:wasm_ld\"")
+        assert result.stderr.contains("wasm_ld_dep: \"@third_party//zig:wasm_ld\"")
         assert result.stderr.contains("BLOOD_WASM_LD=/path/to/wasm-ld")
     }
 }
@@ -675,6 +675,30 @@ test "build_irManifest_normalizesCcPath" {
         let manifest_text = std.sys.Fs.read_text("$root/ir_out/MANIFEST.txt")?
         assert manifest_text.contains("cc-path: tools/clang\n")
         assert !manifest_text.contains("$root")
+    }
+}
+
+test "irManifestSubcommand_validManifest_writesJsonPlan" {
+    provide { std.sys.Host } {
+        // Arrange: write a minimal valid MANIFEST.txt in a sandbox.
+        let temp_dir = std.r#test.TempDir.with_prefix("runner_tests")?
+        let directory = temp_dir.path()
+        defer std.r#test.TempDir.close_quiet(move temp_dir)
+        let root = create_sandbox(directory, "exit 99")?
+        let manifest_path = "$root/MANIFEST.txt"
+        let out_path = "$root/plan.json"
+        std.sys.write_text(manifest_path, "schema: b2.seed.ir.v1\ntarget: x86_64-unknown-linux-gnu\ncc-path: clang-19\ncflags: -O3\n0000-entry.ll 10 abc\n")?
+
+        // Act: invoke runner ir-manifest mode directly.
+        let command = std.sys.command("$root/runner")
+        for argument in ["ir-manifest", manifest_path, out_path.clone()] { std.sys.arg(mut command, argument) }
+        let result = std.sys.Process.run_status(command)?
+
+        // Assert: JSON plan is written with exit status 0.
+        assert result.status is .Code(0)
+        let plan_text = std.sys.Fs.read_text(out_path)?
+        assert plan_text.contains("\"schema\":\"b2.seed.ir.v1\"")
+        assert plan_text.contains("\"stem\":\"entry\"")
     }
 }
 

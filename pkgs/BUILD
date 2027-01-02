@@ -1,7 +1,8 @@
-# Public Weld targets for Blood's first-party packages (`@rules_blood//pkgs:<name>`) and the `bproto` generator.
-# Downloaded lazily only when a target depends on one.
-load("//rules:pkgs.bzl", "blood_packages_download", "bproto_download")
+// Public Weld targets for Blood's first-party packages (`@rules_blood//pkgs:<name>`) and the `bproto` generator.
+// Downloaded lazily only when a target depends on one.
 
-blood_packages_download(name = "blood_packages")
+load("//rules:pkgs.weld", pkgs)
 
-bproto_download(name = "bproto")
+pkgs.blood_packages_download(name: "blood_packages")
+
+pkgs.bproto_download(name: "bproto")
