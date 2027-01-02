@@ -7,7 +7,7 @@ repo(
     },
 )
 
-git_dep("weld_rules", "https://github.com/ravi-upadhyay-pi/weld.git", branch: "main")
+git_dep("weld_rules", "https://github.com/ravi-upadhyay-pi/weld.git", rev: "caa08e435bed3a06bd575de8087b2d8ecf0262e7")
 
 export_file(
     name: "LICENSE",
